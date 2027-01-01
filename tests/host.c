@@ -102,6 +102,30 @@ static void rate(int n, char **f) {
 
 void pl_quiet_network(const bool empty[3]) { live = -1; for (int i = 0; i < 3; i++) if (empty[i]) memset(&service[i], 0, 0xC00); }
 
+// What the 3DS shows must be what its own scanner reads, whatever the name.
+static void share(void) {
+    static const char *const n[][2] = {{"Home", "secret123"}, {"a;b:c\\,\"d\"", "p;a:s\\s,\"x\""}, {"Za\u017c\u00f3\u0142\u0107 Stra\u00dfe", "pass w\u00f6rd"},
+        {"12345678901234567890123456789012", "123456789012345678901234567890123456789012345678901234567890123"},
+        {";;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;", ";;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;"}, {"Cafe", ""}};
+    for (int i = 0; i < 6; i++) {
+        fresh(); nand[0] = mk("Helper", "helperpass"); nand[1] = mk(n[i][0], n[i][1]);
+        if (!n[i][1][0]) { slot_set_basic(&nand[1], true, n[i][0], strlen(n[i][0]), "", ENC_OPEN); }
+        store_forget(); boot(); app_touch(160, btns[2].y + 20); tap("Share"); assert(has("Done")); app_draw();
+        if (i == 2) shot("share");
+        static uint16_t f[96000];
+        for (int y = 0; y < 240; y++) for (int x = 0; x < 400; x++) f[y * 400 + x] = top.px[x * 240 + 239 - y];
+        nand[1] = (wifi_slot){0}; store_forget(); boot(); tap("Scan");
+        for (int k = 0; k < 6 && app_wants_camera(); k++) app_camera(f);
+        if (i == 4 && app_wants_camera()) { puts("longest code: too fine for the 3DS camera, as expected"); continue; }
+        assert(has("Save network")); tap("Save"); tap("Later");
+        char a[33], b[65]; slot_name(&nand[1], a); slot_pass(&nand[1], b);
+        assert(!strcmp(a, n[i][0]) && !strcmp(b, n[i][1]));
+    }
+    fresh(); nand[0] = mk("Helper", "helperpass"); nand[1] = mk("Old", "x"); nand[1].net.enc = 1; nand[1].crc = slot_crc(&nand[1]);
+    store_forget(); boot(); app_touch(160, btns[2].y + 20); tap("Share"); assert(has("OK")); // WEP
+    app_free();
+}
+
 static void write_back(void) {
     fresh(); nand[0] = mk("Home", "secret123"); nand[1] = mk("Cafe", "cafepass1"); memcpy(service, nand, sizeof nand);
     boot(); live = 0; app_tick();
@@ -139,9 +163,9 @@ static void screens(const char *code) {
     static uint16_t blank[96000];
     app_camera(blank); // shows the scan screen without reading the code yet
     app_show_picture(f); shot("1-scan");
-    scan(code); shot("2-found"); tap("Save"); tap("Restart"); live = 0; boot(); app_tick();
+    scan(code); tap("Save"); tap("Restart"); live = 0; boot(); app_tick();
     tap("Tools"); tap("Test all");
-    app_touch(160, btns[3].y + 20); shot("4-connection"); tap("Back"); shot("3-home");
+    app_touch(160, btns[3].y + 20); shot("4-connection"); tap("Share"); shot("2-share"); tap("Done"); tap("Back"); shot("3-home");
     app_touch(290, btns[3].y + 20); app_touch_move(290, btns[0].y + 20); shot("5-order"); app_touch_up(); tap("Cancel");
     app_touch(160, btns[1].y + 20); tap("Only use"); tap("Only this"); tap("Restart"); live = 0; boot(); app_tick(); shot("6-only");
     app_free();
@@ -151,6 +175,7 @@ int main(int argc, char **argv) {
     const char *qr = argc > 1 ? argv[1] : NULL; // 400x240 RGB565, WIFI:S:CafeGuest;T:WPA;P:flatwhite42;;
     mkdir("shots", 0777);
     if (argc > 2 && !strcmp(argv[1], "--screens")) { screens(argv[2]); return 0; }
+    share(); restarts = writes = 0;
     write_back();
 
     fresh(); boot(); // nothing saved: refuses to write

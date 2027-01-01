@@ -1,10 +1,10 @@
-# 3DS WiFi QR 0.5.1
+# 3DS WiFi QR 0.6.0
 
 Manages Wi-Fi networks on a homebrewed 3DS. Scan the QR code Android shows under "Share", or type a network in.
 
-| Scan the code on your phone | Save it | Your three connections |
+| Scan the code on your phone | Share a network the same way | Your three connections |
 |---|---|---|
-| ![Scanning](docs/screenshots/1-scan.png) | ![Network found](docs/screenshots/2-found.png) | ![Home screen](docs/screenshots/3-home.png) |
+| ![Scanning](docs/screenshots/1-scan.png) | ![Sharing a network](docs/screenshots/2-share.png) | ![Home screen](docs/screenshots/3-home.png) |
 | **Connect, test or edit** | **Drag to change the order** | **Use only one** |
 | ![A connection](docs/screenshots/4-connection.png) | ![Changing the order](docs/screenshots/5-order.png) | ![Only one in use](docs/screenshots/6-only.png) |
 
@@ -82,14 +82,15 @@ a missing SD card folder, damaged backups and 20,000 random inputs:
     pip install qrcode pillow
     python3 tools/make_test_qr.py "WIFI:S:CafeGuest;T:WPA;P:flatwhite42;;" qr.bin
     python3 tools/make_camera_views.py views
-    gcc -fsanitize=address,undefined -D_GNU_SOURCE -Isource -Isource/quirc tests/host.c \
-        source/app.c source/scan.c source/gfx.c source/font.c source/net.c source/store.c source/quirc/*.c -lm -o host && ./host qr.bin views/*
+    gcc -fsanitize=address,undefined -D_GNU_SOURCE -Isource -Isource/quirc -Isource/qrcodegen tests/host.c \
+        source/app.c source/scan.c source/gfx.c source/font.c source/net.c source/store.c source/quirc/*.c source/qrcodegen/*.c -lm -o host && ./host qr.bin views/*
 
 `source/platform_3ds.c` (camera, keyboard, settings, connection test, restart) only runs on a console and is compile-checked.
 
 ## License
 
-[MIT](LICENSE). The bundled parts keep their own licenses: quirc (ISC, `source/quirc/LICENSE`) and the Inter font
+[MIT](LICENSE). The bundled parts keep their own licenses: quirc (ISC, `source/quirc/LICENSE`),
+Project Nayuki's QR code generator (MIT, in `source/qrcodegen/qrcodegen.h`) and the Inter font
 (SIL Open Font License, `source/FONT-LICENSE.txt`).
 
 ## Credits

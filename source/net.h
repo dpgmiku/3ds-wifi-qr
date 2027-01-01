@@ -16,6 +16,12 @@ typedef struct {
 // Returns NULL on success, otherwise a message to show the user.
 const char *wifi_qr_parse(const char *text, size_t len, wifi_creds *out);
 
+// The text of a Wi-Fi QR code for a saved network (at most WIFI_QR_MAX bytes),
+// the reverse of wifi_qr_parse. Returns NULL, or why it cannot be shared.
+#define WIFI_QR_MAX 220
+struct wifi_slot_s;
+const char *wifi_qr_make(const struct wifi_slot_s *s, char out[WIFI_QR_MAX]);
+
 void wpa_pmk(const char *pass, const uint8_t *ssid, size_t ssid_len, uint8_t out[32]);
 uint16_t crc16_arc(const uint8_t *p, size_t n);
 
@@ -36,7 +42,7 @@ typedef struct {
     uint8_t pad2[0x20];
 } __attribute__((packed)) slot_net;
 
-typedef struct {
+typedef struct wifi_slot_s {
     uint16_t version;
     uint16_t crc; // over 0x410 bytes starting at offset 4
     uint8_t enabled;
