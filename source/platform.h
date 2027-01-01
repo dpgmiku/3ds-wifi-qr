@@ -18,6 +18,8 @@ bool pl_commit(void);
 typedef enum { KB_TEXT, KB_IP, KB_NUMBER } kb_kind;
 bool pl_keyboard(kb_kind kind, const char *hint, char *buf, size_t cap); // false = cancelled
 
+// Which of the three the 3DS is connected through right now, or -1.
+int pl_active_slot(void);
 // Blocks while trying; fills msg with a sentence for the user.
 bool pl_test_connection(int slot, char *msg, size_t cap);
 bool pl_restart(void);

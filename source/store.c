@@ -17,7 +17,8 @@
 
 entry nets[MAX_NETS];
 int net_count;
-bool store_changed;
+bool store_changed, store_dirty[SLOT_COUNT];
+int store_want = -1;
 const char *store_locked;
 char backups[MAX_BACKUPS][40];
 int backup_count;
@@ -117,6 +118,8 @@ void store_init(void) {
     mkdir(SD_ROOT, 0777); mkdir(BASE, 0777); mkdir(LIB, 0777); mkdir(BAK, 0777);
     store_locked = NULL;
     store_changed = backed_up = false;
+    memset(store_dirty, 0, sizeof store_dirty);
+    store_want = -1;
     for (int i = 0; i < SLOT_COUNT; i++)
         if (!pl_slot_read(i, &raw[i])) {
             memset(&raw[i], 0, sizeof raw[i]);
@@ -139,6 +142,7 @@ void store_init(void) {
 }
 
 int store_free_slot(void) {
+    if (store_want >= 0 && !slot_used(&raw[store_want])) return store_want;
     for (int i = 0; i < SLOT_COUNT; i++) if (!slot_used(&raw[i])) return i;
     return -1;
 }
@@ -173,7 +177,7 @@ static const char *slot_put(int i, const wifi_slot *in) {
         return "The 3DS could not save its settings. The change was undone.";
     }
     raw[i] = s;
-    store_changed = true;
+    store_changed = store_dirty[i] = true;
     return NULL;
 }
 
