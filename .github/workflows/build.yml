@@ -94,8 +94,8 @@ jobs:
           name: wifi-qr-cia
       - run: pip install --break-system-packages qrcode pillow
       - if: github.event_name != 'pull_request'
-        run: tools/publish.sh "$GITHUB_REF_NAME" "WiFi QR $GITHUB_REF_NAME" "$COMMIT"
+        run: tools/publish.sh "$GITHUB_REF_NAME" "3DS WiFi QR ${GITHUB_REF_NAME#v}" "$COMMIT"
       - if: github.event_name == 'pull_request'
         run: |
-          tools/publish.sh "pr-$PR" "Preview of PR $PR" "$COMMIT"
+          tools/publish.sh "pr-$PR" "3DS WiFi QR: preview of PR $PR" "$COMMIT"
           gh pr comment "$PR" --edit-last --body-file notes.md || gh pr comment "$PR" --body-file notes.md
