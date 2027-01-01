@@ -1,11 +1,14 @@
 name: build
 on:
   push:
+  pull_request: # only builds here when the PR has the "preview" label
+    types: [labeled, synchronize]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   test:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'preview')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -16,6 +19,7 @@ jobs:
           source/app.c source/gfx.c source/font.c source/net.c source/store.c source/quirc/*.c -lm -o host
       - run: ./host qr.bin
   build:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'preview')
     runs-on: ubuntu-latest
     container: devkitpro/devkitarm
     steps:
@@ -65,36 +69,32 @@ jobs:
           name: wifi-qr-cia
           path: wifi-qr.cia
           if-no-files-found: error
-  release: # a tag such as v0.2.0 publishes both files and a QR code for FBI
-    if: startsWith(github.ref, 'refs/tags/v')
+  publish: # a tag such as v0.2.0, or a PR with the "preview" label
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     needs: [test, build, cia]
     permissions:
       contents: write
+      pull-requests: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: ${{ github.ref_name }}
+      PR: ${{ github.event.pull_request.number }}
+      COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: wifi-qr
       - uses: actions/download-artifact@v8
         with:
           name: wifi-qr-cia
-      - run: |
-          mv wifi-qr.cia "wifi-qr-$TAG.cia"
-          mv wifi-qr.3dsx "wifi-qr-$TAG.3dsx"
-          pip install --break-system-packages qrcode pillow
-          python3 -c 'import os, qrcode; e = os.environ; qrcode.make("https://github.com/%s/releases/download/%s/wifi-qr-%s.cia" % (e["GH_REPO"], e["TAG"], e["TAG"])).save("install-qr-%s.png" % e["TAG"])'
-          cat > notes.md <<EOF
-          **Not yet tested on a real 3DS.** Make a NAND backup first, and check that your saved networks are listed correctly before you save anything.
-
-          Install with FBI: Remote Install, then Scan QR Code.
-
-          ![QR code](https://github.com/$GH_REPO/releases/download/$TAG/install-qr-$TAG.png)
-          EOF
-          # The release exists already if the tag was made on GitHub's "new release" page.
-          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --prerelease --notes ""
-          gh release upload "$TAG" --clobber "wifi-qr-$TAG.cia" "wifi-qr-$TAG.3dsx" "install-qr-$TAG.png"
-          gh release edit "$TAG" --prerelease --title "WiFi QR $TAG" --notes-file notes.md
+      - run: pip install --break-system-packages qrcode pillow
+      - if: github.event_name != 'pull_request'
+        run: tools/publish.sh "$GITHUB_REF_NAME" "WiFi QR $GITHUB_REF_NAME" "$COMMIT"
+      - if: github.event_name == 'pull_request'
+        run: |
+          tools/publish.sh "pr-$PR" "Preview of PR $PR" "$COMMIT"
+          gh pr comment "$PR" --edit-last --body-file notes.md || gh pr comment "$PR" --body-file notes.md
