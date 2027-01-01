@@ -169,7 +169,7 @@ static void screens(const char *code) {
     tap("Tools"); tap("Test all");
     app_touch(160, btns[3].y + 20); shot("4-connection"); tap("Share"); shot("2-share"); tap("Done"); tap("Back"); shot("3-home");
     app_touch(290, btns[3].y + 20); app_touch_move(290, btns[0].y + 20); shot("5-order"); app_touch_up(); tap("Cancel");
-    app_touch(160, btns[1].y + 20); tap("Only use"); tap("Only this"); tap("Restart"); live = 0; boot(); app_tick(); shot("6-only");
+    app_touch(160, btns[1].y + 20); tap("Always use this"); tap("Always use it"); tap("Restart"); live = 0; boot(); app_tick(); shot("6-only");
     app_free();
 }
 
@@ -267,7 +267,7 @@ int main(int argc, char **argv) {
         assert(store_only(1) && !memcmp(o, nand, sizeof o) && !memcmp(o, pending, sizeof o) && net_count == total && !store_only_active());
         fail_write = corrupt = fail_commit = 0;
     }
-    app_touch(160, btns[2].y + 20); tap("Only use"); shot("only_ask"); tap("Only this"); shot("only_done"); tap("Later");
+    app_touch(160, btns[2].y + 20); tap("Always use this"); shot("only_ask"); tap("Always use it"); shot("only_done"); tap("Later");
     assert(!memcmp(&nand[1], &o[1], 0xC00) && !slot_used(&nand[0]) && !slot_used(&nand[2]) && net_count == total);
     boot(); live = 1; app_tick(); shot("only"); assert(store_only_active()); // survives a restart
     fail_commit = 1; int l; assert(store_use_all(&l) && store_only_active() && net_count == total); fail_commit = 0;
