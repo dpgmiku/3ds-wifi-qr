@@ -56,6 +56,8 @@ int pl_active_slot(void) {
     return m == 1 ? 0 : m == 2 ? 1 : m == 4 ? 2 : -1;
 }
 
+int pl_signal(void) { int s = osGetWifiStrength(); return s > 3 ? 3 : s; }
+
 // CloseAsync (8) ends our own connection, CloseAllAsync (0x19) every one.
 static Result ac_close(u16 command) {
     Handle done = 0;
@@ -143,6 +145,7 @@ bool pl_connect(int slot, char *msg, size_t cap) {
     if (R_SUCCEEDED(r)) {
         waited = svcWaitSynchronization(done, 30000000000LL);
         ok = wait_mask(want, waited ? 1 : 50);
+        for (int i = 0; ok && i < 20 && !osGetWifiStrength(); i++) svcSleepThread(100000000LL); // measured a moment later
     }
     if (!ok) { ACU_GetLastErrorCode(&code); ACU_GetLastDetailErrorCode(&detail); }
     u32 end = 0, wifi = 0;

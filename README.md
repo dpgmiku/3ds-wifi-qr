@@ -1,4 +1,4 @@
-# 3DS WiFi QR 0.6.0
+# 3DS WiFi QR 0.7.0
 
 Manages Wi-Fi networks on a homebrewed 3DS. Scan the QR code Android shows under "Share", or type a network in.
 
@@ -38,7 +38,9 @@ camera sees as `/3ds/wifi-qr/camera.bmp`. A readable code in that photo contains
 - **Connect now** switches right away and holds while the app is open. Afterwards the 3DS may choose by itself again.
 - **Only use this one** moves the others to the SD card, so the 3DS has nothing else to choose. **Use all again** puts them
   back in the same places. Both need a restart.
-- **Test connection** tries a connection and then switches back.
+- **Test connection** tries a connection, measures its signal and then switches back. **Test all 3** under Tools does this for
+  every connection, which shows the ones in range. The bars on the home screen are the last measurement; only the connection
+  in use is measured all the time.
 
 ## Before the first run
 
