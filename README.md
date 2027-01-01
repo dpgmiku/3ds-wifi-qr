@@ -1,4 +1,4 @@
-# 3DS WiFi QR 0.7.1
+# 3DS WiFi QR 0.8.0
 
 Manages Wi-Fi networks on a homebrewed 3DS. Scan the QR code Android shows under "Share", or type a network in.
 
@@ -41,6 +41,12 @@ camera sees as `/3ds/wifi-qr/camera.bmp`. A readable code in that photo contains
 - **Test connection** tries a connection, measures its signal and then switches back. **Test all 3** under Tools does this for
   every connection, which shows the ones in range. The bars on the home screen are the last measurement; only the connection
   in use is measured all the time.
+
+## Moving everything to another 3DS
+
+**Tools > Share all with another 3DS** puts all networks into one code, or a few if they do not fit. Scan it with this app on
+the other 3DS. About six typical networks fit into one code. IP, DNS and proxy settings are not included. A new 3DS first needs
+one WPA2 network set up by hand, as described below.
 
 ## Before the first run
 
