@@ -22,7 +22,7 @@
 #define C_DKGREEN RGB(59, 109, 17)
 
 enum { ST_SLOT, ST_ROW, ST_MAIN, ST_PLAIN, ST_DANGER };
-enum { S_HOME, S_SD, S_SCAN, S_FOUND, S_KNOWN, S_SWAP, S_NET, S_EDIT, S_BASIC, S_IP, S_PROXY, S_TOOLS, S_ORDER, S_SHARE,
+enum { S_HOME, S_SD, S_SCAN, S_FOUND, S_KNOWN, S_SWAP, S_NET, S_EDIT, S_BASIC, S_IP, S_PROXY, S_TOOLS, S_ORDER, S_SHARE, S_LOG,
        S_BACKUPS, S_DNS, S_ASK, S_DONE, S_MSG };
 enum { A_GO, A_EMPTY, A_LIVE, A_SHARE, A_REPAIR, A_KEEP, A_CONNECT, A_ASK_ONLY, A_ONLY, A_USE_ALL, A_ASK_ALL, A_GRAB, A_SAVE_ORDER, A_TEST_ALL, A_SCAN, A_TYPE, A_NET, A_PAGE, A_SAVE_NEW, A_NEW_SD, A_EVICT, A_USE, A_PARK, A_TEST, A_SHOW, A_COPY,
        A_EDIT, A_SAVE_EDIT, A_KNOWN_UPDATE, A_KNOWN_NEW, A_F_NAME, A_F_PASS, A_F_SEC, A_F_DHCP, A_F_ADDR, A_F_ADNS,
@@ -37,6 +37,7 @@ static int screen, page, cur, next_screen, back_screen, evict_for; // evict_for:
 static bool show_pass, edit_new, edit_basic;
 static char title[128], body[220], toast[120], ask_yes[32], restore_file[40];
 static int ask_act;
+static bool msg_details; // the message offers the technical details
 static int order[SLOT_COUNT], order_before[SLOT_COUNT], held = -1; // changing the order; held = place being moved
 static bool dragging, from_home;
 static int active = -1;                       // place in use right now
@@ -67,8 +68,10 @@ static void message(const char *t, const char *b, int then) {
     snprintf(title, sizeof title, "%s", t);
     snprintf(body, sizeof body, "%s", b);
     next_screen = then;
+    msg_details = false;
     go(S_MSG);
 }
+static void with_details(void) { msg_details = true; build(); }
 static void ask(const char *t, const char *b, const char *yes, int act, int back) {
     snprintf(title, sizeof title, "%s", t);
     snprintf(body, sizeof body, "%s", b);
@@ -308,6 +311,9 @@ static void build(void) {
         else add(8, 198, 150, 34, ST_PLAIN, A_GO, back_screen, "Cancel", NULL);
         add(162, 198, 150, 34, ask_act == A_DELETE ? ST_DANGER : ST_MAIN, ask_act, 0, ask_yes, NULL);
         break;
+    case S_LOG:
+        add(8, 186, 304, 46, ST_MAIN, A_GO, next_screen, "Done", NULL);
+        break;
     case S_SHARE:
         add(8, 186, 304, 46, ST_MAIN, A_GO, S_NET, "Done", NULL);
         break;
@@ -317,6 +323,7 @@ static void build(void) {
         add(8, 198, 304, 34, ST_PLAIN, A_GO, S_HOME, "Later", NULL);
         break;
     case S_MSG:
+        if (msg_details) add(8, 148, 304, 34, ST_ROW, A_GO, S_LOG, "Show details for a photo", NULL);
         add(8, 186, 304, 46, ST_MAIN, A_GO, next_screen, "OK", NULL);
         break;
     }
@@ -515,10 +522,11 @@ static void act(int a, int arg) {
         int slot = nets[cur].slot;
         e = store_live(slot);
         *toast = 0;
-        if (e) { message("Please restart", e, S_NET); break; }
+        if (e) { message("Please restart", e, S_NET); with_details(); break; }
         bool ok = connect_slot("Connecting to", slot, t, sizeof t);
         if (!ok) store_dirty[slot] = store_changed = true; // not proven, so keep asking for a restart
         message(ok ? "It worked" : "Not sure yet", ok ? "The 3DS uses your change without a restart." : t, S_NET);
+        with_details();
         break;
     }
     case A_SHARE: {
@@ -552,6 +560,7 @@ static void act(int a, int arg) {
         switch_back(before, note, sizeof note);
         snprintf(all, sizeof all, "%s %s", t, note);
         message(ok ? "It works" : "No connection", all, S_NET);
+        if (!ok) with_details();
         break;
     }
     case A_TEST_ALL: {
@@ -709,6 +718,7 @@ static void go_back(void) {
     case S_BACKUPS: case S_DNS: act(A_GO, S_TOOLS); break;
     case S_NET: act(A_GO, home_of(cur)); break;
     case S_SHARE: act(A_GO, S_NET); break;
+    case S_LOG: act(A_GO, next_screen); break;
     case S_ASK: act(A_GO, back_screen); break;
     case S_MSG: act(A_GO, next_screen); break;
     case S_FOUND: act(A_SCAN, 0); break;
@@ -862,7 +872,28 @@ static void draw_code(void) { // as large as fits, on white for the scanner's sa
             if (qrcodegen_getModule(qr_code, x, y)) gfx_rect(&top, x0 + x * px, y0 + y * px, px, px, 0);
 }
 
+static void draw_log(void) { // the end of the log, as much as fits
+    static char buf[1600];
+    gfx_fill(&top, C_WHITE);
+    FILE *f = fopen(SD_ROOT "/wifi-qr/connection-test.txt", "rb");
+    size_t n = 0;
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        long size = ftell(f), from = size > (long)sizeof buf - 1 ? size - (long)sizeof buf + 1 : 0;
+        fseek(f, from, SEEK_SET);
+        n = fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+    }
+    buf[n] = 0;
+    const char *t = n ? buf : "No details saved.";
+    while (gfx_para(&top, &font_small, 8, 3, 384, 0, t) > SCR_H && strchr(t, '\n')) {
+        t = strchr(t, '\n') + 1;
+        gfx_fill(&top, C_WHITE);
+    }
+}
+
 static void draw_top(void) {
+    if (screen == S_LOG) { draw_log(); return; }
     if (screen == S_SHARE) { draw_code(); return; }
     char n[33], p[65], a[80], b[24], where[48] = "";
     if (screen == S_SCAN || screen == S_FOUND || screen == S_KNOWN) {
@@ -909,7 +940,7 @@ static void draw_top(void) {
                          "The same three connections, in the same order, as in System Settings. The 3DS picks one by itself. "
                          "To choose, tap one. To change the order, drag the handle or press X.");
         gfx_text(&top, &font_small, 24, 212, 250, C_SOFT, "START: exit");
-        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.6 TEST");
+        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR test 2");
     }
     if (*toast) {
         gfx_rect(&top, 0, 176, 400, 30, C_BLUE);
@@ -971,6 +1002,7 @@ void app_draw(void) {
     case S_KNOWN: h = n; t = "You already have a network with this name."; break;
     case S_SWAP: h = "Make room"; t = "All three connections are in use. Which one should move to the SD card?"; break;
     case S_ASK: case S_MSG: h = title; t = body; break;
+    case S_LOG: h = "Details"; t = "Take a photo of the top screen. It shows no names or passwords."; break;
     case S_SHARE:
         slot_name(&nets[cur].data, n);
         h = n;

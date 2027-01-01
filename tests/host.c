@@ -105,6 +105,13 @@ void pl_quiet_network(const bool empty[3]) { live = -1; for (int i = 0; i < 3; i
 // What the 3DS shows must be what its own scanner reads, whatever the name.
 static int live_fails, live_overwrites;
 bool pl_live_update(int i, const struct wifi_slot_s *s) {
+    FILE *f = fopen(SD_ROOT "/wifi-qr/connection-test.txt", "a");
+    if (f) { // what a run with many differences would look like
+        for (int k = 0; k < 9; k++) fprintf(f, "  old line %d\n", k);
+        fprintf(f, "live 2: load 00000000 init 00000000\n  update: 00000000\n  load again: 00000000\n  get 456: 00000000 different\n  get 46D: E0A09D2E different\n  result: ok\n"
+                   "connection 2: ok, status 1, close 00000000 00000000, connect 00000000, wait 00000000, end 3/2, error 0/0\n  reached the saved network: yes\n");
+        fclose(f);
+    }
     live = -1;
     if (live_overwrites) { memcpy(nand, service, sizeof nand); memcpy(pending, nand, sizeof nand); } // it saves its old copy
     if (live_fails) return false;
@@ -119,7 +126,7 @@ static void live_change(void) {
         app_touch(160, btns[2].y + 20); tap("Edit"); tap("Name and"); typed = "newpass99"; tap("Password"); tap("Done"); tap("Save"); tap("Later");
         app_touch(160, btns[2].y + 20); wifi_slot want[3]; memcpy(want, nand, sizeof want);
         live_fails = m == 1; live_overwrites = m == 2; bad_slot = m == 3 ? 1 : -1;
-        tap("Try without"); if (!m) shot("live"); tap("OK");
+        tap("Try without"); if (!m) { shot("live"); tap("Show details"); shot("log"); tap("Done"); } else tap("OK");
         live_fails = live_overwrites = 0; bad_slot = -1;
         assert(!memcmp(nand, want, sizeof want) && !memcmp(pending, want, sizeof want)); // saved settings are never lost
         assert(store_changed == (m != 0) && has(m ? "Try without" : "Connected"));
