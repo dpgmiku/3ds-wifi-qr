@@ -13,6 +13,8 @@
 static wifi_slot nand[3], pending[3];
 static int live = -1, bad_slot = -1;
 int pl_active_slot(void) { return live; }
+static int strength[3] = {3, 2, 1};
+int pl_signal(void) { return live < 0 ? 0 : strength[live]; }
 static int fail_write, corrupt, fail_commit, restarts, writes;
 static const char *typed;
 bool pl_slot_read(int i, void *o) { memcpy(o, &pending[i], 0xC00); return true; }
@@ -228,6 +230,10 @@ int main(int argc, char **argv) {
     bad_slot = 2; tap("Tools"); tap("Test all"); shot("tested");
     assert(strstr(btns[2].sub, "Works") && strstr(btns[3].sub, "No connection"));
     assert(live == 0); // testing switches back
+    app_draw(); // bars: three for the first, two for the second, none for the one that failed
+    #define BAR(row, i) (bottom.px[(8 + 304 - 54 + (i) * 6 + 1) * 240 + 239 - (btns[row].y + 22 + 4)])
+    assert(BAR(1, 2) != BAR(2, 2) && BAR(2, 1) != BAR(2, 2) && BAR(3, 0) == BAR(3, 2));
+    strength[0] = 1; app_tick(); app_draw(); assert(BAR(1, 1) == BAR(1, 2)); strength[0] = 3; app_tick();
     app_touch(160, btns[2].y + 20); tap("Test connection"); assert(live == 0); shot("test_one"); tap("OK");
     tap("Connect now"); assert(live == 1); shot("connect"); tap("OK"); shot("net"); tap("Back"); assert(strstr(btns[2].sub, "Connected"));
     bad_slot = live = -1; app_tick();

@@ -20,6 +20,9 @@ bool pl_keyboard(kb_kind kind, const char *hint, char *buf, size_t cap); // fals
 
 // Which of the three the 3DS is connected through right now, or -1.
 int pl_active_slot(void);
+// Signal of the connection in use, 0 (hardly any) to 3 (strong). Only reads
+// what the 3DS shows in its own status bar.
+int pl_signal(void);
 // Switches to one of the three and stays there as long as the app runs. Blocks
 // while trying; fills msg with a sentence for the user.
 bool pl_connect(int slot, char *msg, size_t cap);

@@ -41,6 +41,7 @@ static int order[SLOT_COUNT], order_before[SLOT_COUNT], held = -1; // changing t
 static bool dragging, from_home;
 static int active = -1;                       // place in use right now
 static enum { UNTESTED, WORKS, FAILS } tested[SLOT_COUNT];
+static int signal_of[SLOT_COUNT] = {-1, -1, -1}; // last measured, -1 = never
 #define QR_VERSION 12 // enough for the longest name and password
 static uint8_t qr_code[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION)];
 static wifi_slot ed;
@@ -51,6 +52,7 @@ static uint16_t cam[400 * SCR_H];
 static bool cam_ok;
 
 static void build(void);
+static bool measure(void);
 static void save_photo(void);
 
 static void go(int s) {
@@ -59,7 +61,7 @@ static void go(int s) {
     held = -1;
     dragging = false;
     if (s == S_HOME || s == S_SD || s == S_BACKUPS) page = 0;
-    if (s == S_HOME) { store_want = -1; active = pl_active_slot(); }
+    if (s == S_HOME) { store_want = -1; measure(); }
     if (s == S_SCAN) { cam_ok = false; *toast = 0; scan_mode = scan_quiet = 0; }
     build();
 }
@@ -117,6 +119,17 @@ static bool place_name(int slot, char out[33]) {
     strcpy(out, "None");
     if (n >= 0 || w >= 0) slot_name(&nets[n >= 0 ? n : w].data, out);
     return n >= 0;
+}
+// Which connection is in use and how strong it is. True if something changed.
+static bool measure(void) {
+    int now = pl_active_slot(), level = now >= 0 ? pl_signal() : -1;
+    bool changed = now != active || (now >= 0 && level != signal_of[now]);
+    active = now;
+    if (now >= 0) signal_of[now] = level;
+    return changed;
+}
+static bool has_signal(int slot) { // a measurement is worth showing
+    return in_slot(slot) >= 0 && !store_dirty[slot] && signal_of[slot] >= 0 && (slot == active || tested[slot] == WORKS);
 }
 static int home_of(int i) { return nets[i].slot >= 0 ? S_HOME : S_SD; }
 
@@ -262,7 +275,7 @@ static void build(void) {
         add(8, 202, 304, 30, ST_MAIN, A_GO, S_EDIT, "Done", NULL);
         break;
     case S_TOOLS:
-        row(&y, 32, ST_ROW, A_TEST_ALL, 0, "Test all 3 connections", NULL);
+        row(&y, 32, ST_ROW, A_TEST_ALL, 0, "Test all 3 and measure signal", NULL);
         row(&y, 32, ST_ROW, A_BACKUP, 0, "Back up all networks", NULL);
         row(&y, 32, ST_ROW, A_GO, S_BACKUPS, "Restore a backup", NULL);
         row(&y, 32, ST_ROW, A_IMPORT, 0, "Import from WifiManager", NULL);
@@ -421,7 +434,7 @@ static bool connect_slot(const char *verb, int slot, char *msg, size_t cap) {
     app_draw(); pl_present();
     bool ok = pl_connect(slot, msg, cap);
     tested[slot] = ok ? WORKS : FAILS;
-    active = pl_active_slot();
+    measure();
     *toast = 0;
     return ok;
 }
@@ -764,9 +777,7 @@ void app_touch(int x, int y) {
 
 void app_tick(void) {
     if (screen != S_HOME && screen != S_NET) return;
-    int now = pl_active_slot();
-    if (now == active) return;
-    active = now;
+    if (!measure()) return;
     int f = btn_focus;
     build();
     btn_focus = f;
@@ -841,6 +852,10 @@ static int top_row(int y, const char *k, const char *v) {
     return y + 20;
 }
 
+static void draw_signal(surface *s, int x, int y, int level, uint16_t on, uint16_t off) { // three bars, 16 x 12
+    for (int i = 0; i < 3; i++) gfx_rect(s, x + i * 6, y + 8 - i * 4, 4, 4 + i * 4, i < level ? on : off);
+}
+
 static void draw_code(void) { // as large as fits, on white for the scanner's sake
     int n = qrcodegen_getSize(qr_code), px = SCR_H / (n + 6), x0 = (400 - n * px) / 2, y0 = (SCR_H - n * px) / 2;
     gfx_fill(&top, C_WHITE);
@@ -873,6 +888,12 @@ static void draw_top(void) {
         gfx_text(&top, &font_small, 24, y, 352, C_SOFT,
                  e ? (edit_new ? "Not saved yet" : "Editing") : nets[cur].slot >= 0 ? where : "Stored on the SD card");
         y += 28;
+        if (!e && nets[cur].slot >= 0 && has_signal(nets[cur].slot)) {
+            static const char *const word[] = {"Very weak", "Weak", "Medium", "Strong"};
+            int v = signal_of[nets[cur].slot];
+            draw_signal(&top, 240, y + 2, v, C_GREEN, RGB(60, 90, 120));
+            y = top_row(y, "Signal", word[v]);
+        }
         y = top_row(y, "Security", enc_name(enc));
         if (enc) y = top_row(y, "Password", !p[0] ? "Not set" : e || show_pass ? p : "••••••••");
         if (s->dhcp) y = top_row(y, "IP address", "Automatic");
@@ -896,7 +917,7 @@ static void draw_top(void) {
                          "The same three connections, in the same order, as in System Settings. The 3DS picks one by itself. "
                          "To choose, tap one. To change the order, drag the handle or press X.");
         gfx_text(&top, &font_small, 24, 212, 250, C_SOFT, "START: exit");
-        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.6.0");
+        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.7.0");
     }
     if (*toast) {
         gfx_rect(&top, 0, 176, 400, 30, C_BLUE);
@@ -920,11 +941,13 @@ static void draw_button(const button *b, bool focus) {
         char num[2] = {'1' + b->slot, 0};
         int cy = b->y + b->h / 2;
         if (sorting && held == b->slot) gfx_round(&bottom, b->x + 2, b->y + 2, b->w - 4, b->h - 4, 4, C_SOFT);
+        if (b->act == A_NET && has_signal(b->slot))
+            draw_signal(&bottom, b->x + b->w - 54, cy - 6, signal_of[b->slot], b->slot == active ? C_DKGREEN : C_GREY, C_LINE);
         if (sorting || b->act == A_NET) for (int i = 0; i < 3; i++) gfx_rect(&bottom, b->x + b->w - 26, cy - 5 + i * 4, 14, 2, C_GREY); // handle
         gfx_round(&bottom, b->x + 10, cy - 12, 24, 24, 12, used ? C_NAVY : C_LINE);
         gfx_text(&bottom, &font_small, b->x + 22 - gfx_width(&font_small, num) / 2, cy - 9, 20, C_WHITE, num);
         if (tall) {
-            gfx_text(&bottom, &font_small, b->x + 44, b->y + 5, b->w - 80, used ? C_INK : C_GREY, b->label);
+            gfx_text(&bottom, &font_small, b->x + 44, b->y + 5, b->w - 106, used ? C_INK : C_GREY, b->label);
             gfx_text(&bottom, &font_small, b->x + 44, b->y + 22, b->w - 56, c, b->sub);
         } else {
             int sw = gfx_width(&font_small, b->sub);
