@@ -81,18 +81,22 @@ static bool wait_mask(int want, int tenths) { // the status follows a moment aft
     return false;
 }
 
-bool pl_test_connection(int slot, char *msg, size_t cap) {
+static bool ac_held; // closing the session would also end a connection made with it
+
+void pl_disconnect(void) { if (ac_held) ac_close(0x8); }
+
+bool pl_connect(int slot, char *msg, size_t cap) {
     static acuConfig conf;
     const int want = 1 << slot;
     Handle done = 0;
     u32 code = 0, detail = 0, status = 0;
     Result closed = 0, closed_all = 0, r, waited = -1;
-    snprintf(msg, cap, "The 3DS could not start the test.");
-    if (R_FAILED(acInit())) return false;
+    snprintf(msg, cap, "The 3DS could not start connecting.");
+    if (!ac_held && R_FAILED(acInit())) return false;
+    ac_held = true;
 
     if (active_mask() == want) { // the best proof there is, so leave it alone
         snprintf(msg, cap, "The 3DS is online through this connection right now.");
-        acExit();
         return true;
     }
     // A second connection cannot be opened next to a running one.
@@ -117,8 +121,7 @@ bool pl_test_connection(int slot, char *msg, size_t cap) {
     ACU_GetStatus(&end);
     ACU_GetWifiStatus(&wifi);
     if (done) svcCloseHandle(done);
-    ac_close(0x8); // let the 3DS choose a connection by itself again
-    acExit();
+    if (!ok) ac_close(0x8);
 
     // No names or passwords in here, so it can be shared.
     FILE *f = fopen(SD_ROOT "/wifi-qr/connection-test.txt", "a");
@@ -237,6 +240,7 @@ int main(void) {
         }
     }
     camera_close();
+    if (ac_held) acExit();
     app_free();
     aptUnhook(&hook);
     free(frame);

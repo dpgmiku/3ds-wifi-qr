@@ -13,6 +13,7 @@
 #define LIB BASE "/networks"
 #define BAK BASE "/backups"
 #define TEMPLATE BASE "/template.bin"
+#define ASIDE BASE "/aside.bin"
 #define KEEP_AUTO 5
 
 entry nets[MAX_NETS];
@@ -25,6 +26,7 @@ int backup_count;
 
 static wifi_slot raw[SLOT_COUNT], tmpl;
 static bool keyed, backed_up;
+static struct { char magic[4]; char file[SLOT_COUNT][40]; } aside; // library file waiting for each place
 
 // ---- Files -----------------------------------------------------------------
 
@@ -79,6 +81,27 @@ static bool lib_remove(const char *file) {
     return remove(path) == 0;
 }
 
+static bool aside_save(void) {
+    bool any = false;
+    for (int i = 0; i < SLOT_COUNT; i++) any |= aside.file[i][0] != 0;
+    remove(ASIDE);
+    memcpy(aside.magic, "WQA1", 4);
+    return !any || write_new(ASIDE, &aside, sizeof aside, NULL, 0);
+}
+static void aside_renamed(const char *from, const char *to) { // editing a library network gives it a new file
+    for (int i = 0; i < SLOT_COUNT; i++)
+        if (aside.file[i][0] && !strcmp(aside.file[i], from)) { strcpy(aside.file[i], to); aside_save(); }
+}
+int store_aside(int slot) {
+    for (int i = 0; aside.file[slot][0] && i < net_count; i++)
+        if (nets[i].slot < 0 && !strcmp(nets[i].file, aside.file[slot])) return i;
+    return -1;
+}
+bool store_only_active(void) {
+    for (int i = 0; i < SLOT_COUNT; i++) if (store_aside(i) >= 0) return true;
+    return false;
+}
+
 // ---- Loading ---------------------------------------------------------------
 
 static int by_name(const void *a, const void *b) {
@@ -125,6 +148,8 @@ void store_init(void) {
             memset(&raw[i], 0, sizeof raw[i]);
             store_locked = "The 3DS would not let this app read its network settings, so nothing can be changed.";
         }
+    if (!read_exact(ASIDE, &aside, sizeof aside) || memcmp(aside.magic, "WQA1", 4)) memset(&aside, 0, sizeof aside);
+    for (int i = 0; i < SLOT_COUNT; i++) aside.file[i][39] = 0;
     store_reload();
     if (store_locked) return;
 
@@ -143,7 +168,8 @@ void store_init(void) {
 
 int store_free_slot(void) {
     if (store_want >= 0 && !slot_used(&raw[store_want])) return store_want;
-    for (int i = 0; i < SLOT_COUNT; i++) if (!slot_used(&raw[i])) return i;
+    for (int i = 0; i < SLOT_COUNT; i++) if (!slot_used(&raw[i]) && store_aside(i) < 0) return i;
+    for (int i = 0; i < SLOT_COUNT; i++) if (!slot_used(&raw[i])) return i; // only places that wait for a network
     return -1;
 }
 int store_find(const char *ssid, size_t len) {
@@ -240,6 +266,7 @@ const char *store_update(int i, const wifi_slot *in) {
         char file[40];
         s.crc = slot_crc(&s);
         if (!lib_write(&s, file)) return SD_FAIL;
+        aside_renamed(nets[i].file, file);
         lib_remove(nets[i].file);
     }
     store_reload();
@@ -252,25 +279,86 @@ const char *store_delete(int i) {
     store_reload();
     return e;
 }
-const char *store_reorder(const int order[SLOT_COUNT]) {
+// Writes and checks all three places, then saves them together, or changes none.
+static const char *put_all(const wifi_slot in[SLOT_COUNT]) {
     static wifi_slot chk;
+    if (store_locked) return store_locked;
+    bool ok = true;
+    for (int i = 0; ok && i < SLOT_COUNT; i++)
+        ok = pl_slot_write(i, &in[i]) && pl_slot_read(i, &chk) && !memcmp(&chk, &in[i], sizeof chk);
+    if (!ok || !pl_commit()) {
+        for (int i = 0; i < SLOT_COUNT; i++) pl_slot_write(i, &raw[i]);
+        return "The 3DS refused the change. Everything is as before.";
+    }
+    for (int i = 0; i < SLOT_COUNT; i++)
+        if (memcmp(&raw[i], &in[i], sizeof raw[i])) { raw[i] = in[i]; store_changed = store_dirty[i] = true; }
+    return NULL;
+}
+
+const char *store_reorder(const int order[SLOT_COUNT]) {
+    static wifi_slot in[SLOT_COUNT];
+    char file[SLOT_COUNT][40];
     if (store_locked) return store_locked;
     const char *e = store_backup(true); // always, because every place is rewritten
     if (e) return e;
-    bool ok = true;
-    for (int i = 0; ok && i < SLOT_COUNT; i++)
-        ok = pl_slot_write(i, &raw[order[i]]) && pl_slot_read(i, &chk) && !memcmp(&chk, &raw[order[i]], sizeof chk);
-    if (!ok || !pl_commit()) {
-        for (int i = 0; i < SLOT_COUNT; i++) pl_slot_write(i, &raw[i]);
-        return "The 3DS refused the change. The order is as before.";
-    }
-    static wifi_slot old[SLOT_COUNT];
-    memcpy(old, raw, sizeof old);
-    for (int i = 0; i < SLOT_COUNT; i++)
-        if (order[i] != i) { raw[i] = old[order[i]]; store_changed = store_dirty[i] = true; }
+    for (int i = 0; i < SLOT_COUNT; i++) { in[i] = raw[order[i]]; strcpy(file[i], aside.file[order[i]]); }
+    if ((e = put_all(in))) return e;
+    memcpy(aside.file, file, sizeof file);
+    aside_save();
     store_reload();
     return NULL;
 }
+
+const char *store_only(int slot) {
+    static wifi_slot in[SLOT_COUNT];
+    char file[SLOT_COUNT][40] = {{0}};
+    if (store_locked) return store_locked;
+    const char *e = store_backup(true);
+    if (e) return e;
+    for (int i = 0; i < SLOT_COUNT; i++) {
+        in[i] = raw[i];
+        if (i == slot || !slot_used(&raw[i])) continue;
+        if (!e && !lib_write(&raw[i], file[i])) { file[i][0] = 0; e = SD_FAIL; }
+        memset(&in[i], 0, sizeof in[i]);
+    }
+    char before[SLOT_COUNT][40];
+    memcpy(before, aside.file, sizeof before);
+    for (int i = 0; i < SLOT_COUNT; i++) if (file[i][0]) strcpy(aside.file[i], file[i]);
+    if (!e && !aside_save()) e = SD_FAIL;
+    if (!e) e = put_all(in);
+    if (e) { // the networks never left their places, so drop the copies
+        memcpy(aside.file, before, sizeof before);
+        aside_save();
+        for (int i = 0; i < SLOT_COUNT; i++) if (file[i][0]) lib_remove(file[i]);
+    }
+    store_reload();
+    return e;
+}
+
+const char *store_use_all(int *left) {
+    static wifi_slot in[SLOT_COUNT];
+    bool back[SLOT_COUNT] = {false};
+    *left = 0;
+    if (store_locked) return store_locked;
+    const char *e = store_backup(true);
+    if (e) return e;
+    for (int i = 0; i < SLOT_COUNT; i++) {
+        int n = store_aside(i);
+        in[i] = raw[i];
+        if (n < 0) continue;
+        if (slot_used(&raw[i])) { ++*left; continue; } // something new lives there now
+        in[i] = nets[n].data;
+        back[i] = true;
+    }
+    if (!(e = put_all(in))) {
+        for (int i = 0; i < SLOT_COUNT; i++) if (back[i]) lib_remove(aside.file[i]);
+        memset(aside.file, 0, sizeof aside.file);
+        aside_save();
+    }
+    store_reload();
+    return e;
+}
+
 const char *store_dns_all(bool automatic, const uint8_t d1[4], const uint8_t d2[4]) {
     if (store_locked) return store_locked;
     for (int s = 0; s < SLOT_COUNT; s++) {
@@ -289,6 +377,7 @@ const char *store_dns_all(bool automatic, const uint8_t d1[4], const uint8_t d2[
         memcpy(n.dns1, d1, 4); memcpy(n.dns2, d2, 4);
         n.crc = slot_crc(&n);
         if (!lib_write(&n, file)) { store_reload(); return "The SD card is full. Some networks keep their old DNS."; }
+        aside_renamed(nets[i].file, file);
         lib_remove(nets[i].file);
     }
     store_reload();
@@ -366,6 +455,7 @@ const char *store_restore(const char *file) {
     const char *e = store_backup(true); // so a restore can be undone
     for (int i = 0; !e && i < SLOT_COUNT; i++)
         if (memcmp(&raw[i], &r[i].data, sizeof raw[i])) e = slot_put(i, &r[i].data);
+    if (!e) { memset(aside.file, 0, sizeof aside.file); aside_save(); }
     store_reload();
     for (uint32_t i = SLOT_COUNT; !e && i < h.count; i++)
         if (!have_same(&r[i].data)) e = store_add_sd(&r[i].data);

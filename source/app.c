@@ -23,7 +23,7 @@
 enum { ST_SLOT, ST_ROW, ST_MAIN, ST_PLAIN, ST_DANGER };
 enum { S_HOME, S_SD, S_SCAN, S_FOUND, S_KNOWN, S_SWAP, S_NET, S_EDIT, S_BASIC, S_IP, S_PROXY, S_TOOLS, S_ORDER,
        S_BACKUPS, S_DNS, S_ASK, S_DONE, S_MSG };
-enum { A_GO, A_EMPTY, A_ORDER, A_GRAB, A_SAVE_ORDER, A_TEST_ALL, A_SCAN, A_TYPE, A_NET, A_PAGE, A_SAVE_NEW, A_NEW_SD, A_EVICT, A_USE, A_PARK, A_TEST, A_SHOW, A_COPY,
+enum { A_GO, A_EMPTY, A_CONNECT, A_ASK_ONLY, A_ONLY, A_USE_ALL, A_ASK_ALL, A_GRAB, A_SAVE_ORDER, A_TEST_ALL, A_SCAN, A_TYPE, A_NET, A_PAGE, A_SAVE_NEW, A_NEW_SD, A_EVICT, A_USE, A_PARK, A_TEST, A_SHOW, A_COPY,
        A_EDIT, A_SAVE_EDIT, A_KNOWN_UPDATE, A_KNOWN_NEW, A_F_NAME, A_F_PASS, A_F_SEC, A_F_DHCP, A_F_ADDR, A_F_ADNS,
        A_F_PROXY, A_F_HOST, A_F_PORT, A_F_AUTH, A_F_PUSER, A_F_PPASS, A_F_MTU, A_DNS_SET, A_DNS_TYPE, A_BACKUP,
        A_RESTORE, A_IMPORT, A_ASK_DELETE, A_ASK_RESTORE, A_DELETE, A_RESTART, A_QUIT, A_LEAVE_EDIT };
@@ -37,7 +37,7 @@ static bool show_pass, edit_new, edit_basic;
 static char title[128], body[220], toast[120], ask_yes[32], restore_file[40];
 static int ask_act;
 static int order[SLOT_COUNT], order_before[SLOT_COUNT], held = -1; // changing the order; held = place being moved
-static bool dragging;
+static bool dragging, from_home;
 static int active = -1;                       // place in use right now
 static enum { UNTESTED, WORKS, FAILS } tested[SLOT_COUNT];
 static wifi_slot ed;
@@ -105,8 +105,15 @@ static int in_slot(int slot) { // index in nets, or -1 if the place is empty
     return -1;
 }
 static const char *slot_state(int slot) {
-    return in_slot(slot) < 0 ? "Tap to add" : store_dirty[slot] ? "Restart needed" : slot == active ? "Connected"
+    return in_slot(slot) < 0 ? store_aside(slot) >= 0 ? "Waiting on SD card" : "Tap to add" : store_dirty[slot] ? "Restart needed" : slot == active ? "Connected"
          : tested[slot] == WORKS ? "Works" : tested[slot] == FAILS ? "No connection" : "Not tested";
+}
+// Name of what is in a place, or waiting for it. False if the place is empty.
+static bool place_name(int slot, char out[33]) {
+    int n = in_slot(slot), w = store_aside(slot);
+    strcpy(out, "None");
+    if (n >= 0 || w >= 0) slot_name(&nets[n >= 0 ? n : w].data, out);
+    return n >= 0;
 }
 static int home_of(int i) { return nets[i].slot >= 0 ? S_HOME : S_SD; }
 
@@ -120,17 +127,17 @@ static void build(void) {
     case S_HOME: { // the same three places, in the same order, as in System Settings
         row(&y, 40, ST_MAIN, A_SCAN, 0, "Scan QR code", NULL);
         for (int i = 0; i < SLOT_COUNT; i++) {
-            int n = in_slot(i);
-            if (n >= 0) slot_name(&nets[n].data, a);
+            bool here = place_name(i, a);
             snprintf(t, sizeof t, "Connection %d \u00b7 %s", i + 1, slot_state(i));
-            add(8, y, 304, 44, ST_SLOT, n >= 0 ? A_NET : A_EMPTY, n >= 0 ? n : i, n >= 0 ? a : "None", t)->slot = i;
+            add(8, y, 304, 44, ST_SLOT, here ? A_NET : store_aside(i) >= 0 ? A_ASK_ALL : A_EMPTY, here ? in_slot(i) : i, a, t)->slot = i;
             y += 48;
         }
         int sd = 0;
         for (int i = 0; i < net_count; i++) sd += nets[i].slot < 0;
         snprintf(t, sizeof t, "SD card (%d)", sd);
         add(8, 200, 98, 32, ST_PLAIN, A_GO, S_SD, t, NULL);
-        add(111, 200, 98, 32, ST_PLAIN, A_TYPE, 0, "Type it in", NULL);
+        if (store_only_active()) add(111, 200, 98, 32, ST_MAIN, A_ASK_ALL, 0, "Use all again", NULL);
+        else add(111, 200, 98, 32, ST_PLAIN, A_TYPE, 0, "Type it in", NULL);
         add(214, 200, 98, 32, ST_PLAIN, A_GO, S_TOOLS, "Tools", NULL);
         break;
     }
@@ -182,13 +189,24 @@ static void build(void) {
         break;
     case S_NET: {
         bool rdy = nets[cur].slot >= 0;
-        row(&y, 36, ST_MAIN, rdy ? A_TEST : A_USE, 0, rdy ? "Test connection" : "Use on this 3DS", NULL);
-        row(&y, 30, ST_ROW, A_EDIT, 0, "Edit", NULL);
-        row(&y, 30, ST_ROW, A_SHOW, 0, show_pass ? "Hide password" : "Show password", NULL);
-        row(&y, 30, ST_ROW, A_COPY, 0, "Make a copy on SD card", NULL);
-        if (rdy) row(&y, 30, ST_ROW, A_PARK, 0, "Move to SD card", NULL);
-        add(8, 198, 150, 34, ST_PLAIN, A_GO, home_of(cur), "Back", NULL);
-        add(162, 198, 150, 34, ST_DANGER, A_ASK_DELETE, 0, "Delete", NULL);
+        if (rdy) {
+            bool on = nets[cur].slot == active && !store_dirty[active];
+            row(&y, 36, ST_MAIN, A_CONNECT, 0, on ? "Connected" : "Connect now", NULL);
+            row(&y, 34, ST_ROW, A_ASK_ONLY, 0, "Only use this one", NULL);
+            row(&y, 34, ST_ROW, A_TEST, 0, "Test connection", NULL);
+            add(8, y, 150, 34, ST_ROW, A_EDIT, 0, "Edit", NULL);
+            add(162, y, 150, 34, ST_ROW, A_SHOW, 0, show_pass ? "Hide password" : "Show password", NULL);
+            y += 38;
+            add(8, y, 150, 34, ST_ROW, A_COPY, 0, "Copy to SD card", NULL);
+            add(162, y, 150, 34, ST_ROW, A_PARK, 0, "Move to SD card", NULL);
+        } else {
+            row(&y, 36, ST_MAIN, A_USE, 0, "Use on this 3DS", NULL);
+            row(&y, 34, ST_ROW, A_EDIT, 0, "Edit", NULL);
+            row(&y, 34, ST_ROW, A_SHOW, 0, show_pass ? "Hide password" : "Show password", NULL);
+            row(&y, 34, ST_ROW, A_COPY, 0, "Make a copy", NULL);
+        }
+        add(8, 200, 150, 32, ST_PLAIN, A_GO, home_of(cur), "Back", NULL);
+        add(162, 200, 150, 32, ST_DANGER, A_ASK_DELETE, 0, "Delete", NULL);
         break;
     }
     case S_EDIT:
@@ -238,25 +256,23 @@ static void build(void) {
         add(8, 202, 304, 30, ST_MAIN, A_GO, S_EDIT, "Done", NULL);
         break;
     case S_TOOLS:
-        row(&y, 27, ST_ROW, A_TEST_ALL, 0, "Test all 3 connections", NULL);
-        row(&y, 27, ST_ROW, A_ORDER, 0, "Change order", NULL);
-        row(&y, 27, ST_ROW, A_BACKUP, 0, "Back up all networks", NULL);
-        row(&y, 27, ST_ROW, A_GO, S_BACKUPS, "Restore a backup", NULL);
-        row(&y, 27, ST_ROW, A_IMPORT, 0, "Import from WifiManager", NULL);
-        row(&y, 27, ST_ROW, A_GO, S_DNS, "Change DNS for all networks", NULL);
+        row(&y, 32, ST_ROW, A_TEST_ALL, 0, "Test all 3 connections", NULL);
+        row(&y, 32, ST_ROW, A_BACKUP, 0, "Back up all networks", NULL);
+        row(&y, 32, ST_ROW, A_GO, S_BACKUPS, "Restore a backup", NULL);
+        row(&y, 32, ST_ROW, A_IMPORT, 0, "Import from WifiManager", NULL);
+        row(&y, 32, ST_ROW, A_GO, S_DNS, "Change DNS for all networks", NULL);
         add(8, 198, 304, 34, ST_PLAIN, A_GO, S_HOME, "Back", NULL);
         break;
-    case S_ORDER:
-        y = 40;
+    case S_ORDER: // same rows as the home screen, so picking one up there does not make them jump
+        y = 52;
         for (int i = 0; i < SLOT_COUNT; i++) {
-            int n = in_slot(order[i]);
-            if (n >= 0) slot_name(&nets[n].data, a);
+            place_name(order[i], a);
             snprintf(t, sizeof t, order[i] == i ? "Connection %d" : "Was Connection %d", order[i] + 1);
-            add(8, y, 304, 44, ST_SLOT, A_GRAB, i, n >= 0 ? a : "None", t)->slot = i;
+            add(8, y, 304, 44, ST_SLOT, A_GRAB, i, a, t)->slot = i;
             y += 48;
         }
-        add(8, 198, 150, 34, ST_PLAIN, A_GO, S_TOOLS, "Cancel", NULL);
-        add(162, 198, 150, 34, ST_MAIN, A_SAVE_ORDER, 0, "Save", NULL);
+        add(8, 200, 150, 32, ST_PLAIN, A_GO, S_HOME, "Cancel", NULL);
+        add(162, 200, 150, 32, ST_MAIN, A_SAVE_ORDER, 0, "Save", NULL);
         break;
     case S_BACKUPS: {
         int pages = pages_of(backup_count, 4);
@@ -387,16 +403,27 @@ static int sd_pages(void) { // networks to page through on the SD card screen, 0
     return n;
 }
 
-static bool test_slot(int slot, char *msg, size_t cap) {
+static bool connect_slot(const char *verb, int slot, char *msg, size_t cap) {
     char n[33], t[120];
-    slot_name(&nets[in_slot(slot)].data, n);
-    snprintf(t, sizeof t, "Testing Connection %d: %s", slot + 1, n);
+    place_name(slot, n);
+    snprintf(t, sizeof t, "%s Connection %d: %s", verb, slot + 1, n);
     say(t);
     app_draw(); pl_present();
-    bool ok = pl_test_connection(slot, msg, cap);
+    bool ok = pl_connect(slot, msg, cap);
     tested[slot] = ok ? WORKS : FAILS;
+    active = pl_active_slot();
     *toast = 0;
     return ok;
+}
+
+// A test must not change what the 3DS is connected to.
+static void switch_back(int before, char *note, size_t cap) {
+    char msg[120];
+    *note = 0;
+    if (before < 0) { pl_disconnect(); return; }
+    if (active == before) return;
+    bool ok = connect_slot("Switching back to", before, msg, sizeof msg);
+    snprintf(note, cap, ok ? "Switched back to Connection %d." : "Could not switch back to Connection %d.", before + 1);
 }
 static void ask_restart_first(int back) {
     ask("Restart first", "You changed a connection. Restart the 3DS so it uses the new settings, then test.", "Restart now",
@@ -410,6 +437,13 @@ static void move_held(int to) { // the others close up around it
     order[to] = v;
     btn_focus = to;
     build();
+}
+
+static void pick_up(int slot) { // from the home screen, which turns into the order screen
+    if (locked()) return;
+    for (int i = 0; i < SLOT_COUNT; i++) order[i] = order_before[i] = i;
+    go(S_ORDER);
+    held = btn_focus = slot;
 }
 
 // ---- Actions ---------------------------------------------------------------
@@ -464,31 +498,64 @@ static void act(int a, int arg) {
         finish(store_use(cur, -1), t, true);
         break;
     case A_PARK: if (!locked()) finish(store_park(cur), "Moved to the SD card", true); break;
-    case A_TEST: {
-        if (store_changed) { ask_restart_first(S_NET); break; }
-        bool ok = test_slot(nets[cur].slot, t, sizeof t);
-        active = pl_active_slot();
-        message(ok ? "It works" : "No connection", t, S_NET);
+    case A_CONNECT: {
+        int slot = nets[cur].slot;
+        if (store_dirty[slot]) { ask_restart_first(S_NET); break; }
+        bool ok = connect_slot("Connecting to", slot, t, sizeof t);
+        message(ok ? "Connected" : "No connection",
+                ok ? "The 3DS may choose by itself again once you close this app, or after sleep or a restart. To be sure, "
+                     "pick \"Only use this one\"." : t, S_NET);
         break;
     }
-    case A_TEST_ALL:
+    case A_TEST: {
+        int slot = nets[cur].slot, before = pl_active_slot();
+        char note[60], all[200];
+        if (store_dirty[slot]) { ask_restart_first(S_NET); break; }
+        bool ok = connect_slot("Testing", slot, t, sizeof t);
+        switch_back(before, note, sizeof note);
+        snprintf(all, sizeof all, "%s %s", t, note);
+        message(ok ? "It works" : "No connection", all, S_NET);
+        break;
+    }
+    case A_TEST_ALL: {
         if (store_changed) { ask_restart_first(S_TOOLS); break; }
-        for (int i = 0; i < SLOT_COUNT; i++) if (in_slot(i) >= 0) test_slot(i, t, sizeof t);
+        int before = pl_active_slot();
+        char note[60], all[120];
+        for (int i = 0; i < SLOT_COUNT; i++) if (in_slot(i) >= 0) connect_slot("Testing", i, t, sizeof t);
+        switch_back(before, note, sizeof note);
         go(S_HOME);
-        say("Test finished. The results are below.");
+        snprintf(all, sizeof all, "Test finished. %s", note);
+        say(all);
         break;
-    case A_ORDER:
+    }
+    case A_ASK_ONLY: {
+        int others = 0;
         if (locked()) break;
-        for (int i = 0; i < SLOT_COUNT; i++) order[i] = i;
-        go(S_ORDER);
+        for (int i = 0; i < SLOT_COUNT; i++) others += i != nets[cur].slot && in_slot(i) >= 0;
+        if (!others) { message("Already the only one", "No other connection is ready on this 3DS.", S_NET); break; }
+        slot_name(&nets[cur].data, n);
+        snprintf(t, sizeof t, "Only use %s?", n);
+        ask(t, "The others wait on the SD card, so the 3DS cannot choose them. If this one is out of range, the 3DS stays "
+               "offline. \"Use all again\" brings them back.", "Only this one", A_ONLY, S_NET);
         break;
+    }
+    case A_ONLY: finish(store_only(nets[cur].slot), "Only using this one", true); break;
+    case A_ASK_ALL:
+        ask("Use all again?", "The connections waiting on the SD card go back to their places.", "Use all", A_USE_ALL, S_HOME);
+        break;
+    case A_USE_ALL: {
+        int left;
+        e = store_use_all(&left);
+        finish(e, left ? "Done, some stay on SD" : "Using all again", true);
+        break;
+    }
     case A_GRAB: // pick up, or put down
         if (held < 0) { held = arg; memcpy(order_before, order, sizeof order); }
         else held = -1;
         app_dirty = true;
         break;
     case A_SAVE_ORDER:
-        if (order[0] == 0 && order[1] == 1) { go(S_TOOLS); break; }
+        if (order[0] == 0 && order[1] == 1) { go(S_HOME); break; }
         finish(store_reorder(order), "Order changed", true);
         break;
     case A_SHOW: show_pass = !show_pass; build(); break;
@@ -597,7 +664,7 @@ static void go_back(void) {
     case S_HOME: break;
     case S_BASIC: case S_IP: case S_PROXY: act(A_GO, S_EDIT); break;
     case S_EDIT: act(A_LEAVE_EDIT, 0); break;
-    case S_BACKUPS: case S_DNS: case S_ORDER: act(A_GO, S_TOOLS); break;
+    case S_BACKUPS: case S_DNS: act(A_GO, S_TOOLS); break;
     case S_NET: act(A_GO, home_of(cur)); break;
     case S_ASK: act(A_GO, back_screen); break;
     case S_MSG: act(A_GO, next_screen); break;
@@ -617,6 +684,7 @@ void app_keys(uint32_t k) {
         move_held(held + (k & (K_DOWN | K_RIGHT) ? 1 : -1));
         return;
     }
+    if (k & K_X && screen == S_HOME && btns[btn_focus].act == A_NET) { pick_up(btns[btn_focus].slot); return; }
     if (k & K_X && screen == S_ORDER && btn_focus < SLOT_COUNT) { act(A_GRAB, btn_focus); return; }
     if (k & (K_DOWN | K_RIGHT)) { btn_focus = (btn_focus + 1) % btn_count; app_dirty = true; }
     if (k & (K_UP | K_LEFT)) { btn_focus = (btn_focus + btn_count - 1) % btn_count; app_dirty = true; }
@@ -642,6 +710,8 @@ void app_touch_up(void) {
     dragging = false;
     held = -1;
     app_dirty = true;
+    if (from_home && order[0] == 0 && order[1] == 1) go(S_HOME); // only touched, not moved
+    from_home = false;
 }
 
 void app_touch(int x, int y) {
@@ -651,6 +721,11 @@ void app_touch(int x, int y) {
         if (x < b.x || x >= b.x + b.w || y < b.y - 2 || y >= b.y + b.h + 2) continue;
         btn_focus = i;
         app_dirty = true;
+        if (screen == S_HOME && b.act == A_NET && x >= b.x + b.w - 44) { // the handle
+            pick_up(b.slot);
+            dragging = from_home = held >= 0;
+            return;
+        }
         act(b.act, b.arg);
         dragging = held >= 0;
         return;
@@ -776,10 +851,12 @@ static void draw_top(void) {
         y = gfx_para(&top, &font_small, 24, y + 34, 352, on >= 0 ? C_GREEN : C_PALE, a);
         if (screen == S_HOME)
             gfx_para(&top, &font_small, 24, y + 14, 352, C_SOFT,
-                     store_locked ? store_locked : "These are the same three connections, in the same order, as in System Settings. "
-                                                   "The 3DS picks one that is in range by itself.");
+                     store_locked ? store_locked : store_only_active() ?
+                         "The other connections wait on the SD card, so the 3DS cannot choose them. \"Use all again\" brings them back." :
+                         "The same three connections, in the same order, as in System Settings. The 3DS picks one by itself. "
+                         "To choose, tap one. To change the order, drag the handle or press X.");
         gfx_text(&top, &font_small, 24, 212, 250, C_SOFT, "START: exit");
-        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.4.0");
+        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.5.0");
     }
     if (*toast) {
         gfx_rect(&top, 0, 176, 400, 30, C_BLUE);
@@ -797,17 +874,17 @@ static void draw_button(const button *b, bool focus) {
     gfx_round(&bottom, b->x + t, b->y + t, b->w - 2 * t, b->h - 2 * t, 6 - t, fill);
     if (b->style == ST_SLOT) {
         bool sorting = b->act == A_GRAB, tall = b->h >= 40;
-        bool used = sorting ? in_slot(order[b->slot]) >= 0 : b->act != A_EMPTY;
+        bool used = sorting ? in_slot(order[b->slot]) >= 0 : b->act != A_EMPTY && b->act != A_ASK_ALL;
         uint16_t c = sorting || !tall || !used || store_dirty[b->slot] ? C_GREY : b->slot == active || tested[b->slot] == WORKS ? C_DKGREEN
                    : tested[b->slot] == FAILS ? C_RED : C_GREY;
         char num[2] = {'1' + b->slot, 0};
         int cy = b->y + b->h / 2;
         if (sorting && held == b->slot) gfx_round(&bottom, b->x + 2, b->y + 2, b->w - 4, b->h - 4, 4, C_SOFT);
-        if (sorting) for (int i = 0; i < 3; i++) gfx_rect(&bottom, b->x + b->w - 26, cy - 5 + i * 4, 14, 2, C_GREY); // handle
+        if (sorting || b->act == A_NET) for (int i = 0; i < 3; i++) gfx_rect(&bottom, b->x + b->w - 26, cy - 5 + i * 4, 14, 2, C_GREY); // handle
         gfx_round(&bottom, b->x + 10, cy - 12, 24, 24, 12, used ? C_NAVY : C_LINE);
         gfx_text(&bottom, &font_small, b->x + 22 - gfx_width(&font_small, num) / 2, cy - 9, 20, C_WHITE, num);
         if (tall) {
-            gfx_text(&bottom, &font_small, b->x + 44, b->y + 5, b->w - 56, used ? C_INK : C_GREY, b->label);
+            gfx_text(&bottom, &font_small, b->x + 44, b->y + 5, b->w - 80, used ? C_INK : C_GREY, b->label);
             gfx_text(&bottom, &font_small, b->x + 44, b->y + 22, b->w - 56, c, b->sub);
         } else {
             int sw = gfx_width(&font_small, b->sub);
@@ -849,8 +926,8 @@ void app_draw(void) {
         gfx_para(&bottom, &font_small, 12, y + font_big.line + (4), 296, C_GREY, t);
     }
     if (screen == S_ORDER)
-        gfx_text(&bottom, &font_small, 12, 12, 296, C_GREY,
-                 held >= 0 && !dragging ? "Move it with the D-pad. A: put down" : "Drag to change the order, or press X");
+        gfx_para(&bottom, &font_small, 12, 10, 296, C_GREY,
+                 held >= 0 && !dragging ? "Move it with the D-pad.\nA: put down   B: put back" : "Change order\nDrag a connection, or press X to pick it up");
     for (int i = 0; i < btn_count; i++) draw_button(&btns[i], i == btn_focus);
     app_dirty = false;
 }
