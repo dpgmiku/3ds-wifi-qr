@@ -115,12 +115,15 @@ void pl_quiet_network(const bool empty[3]) {
     }
 }
 
+uint32_t pl_error;
+
 bool pl_connect(int slot, char *msg, size_t cap) {
     static acuConfig conf;
     const int want = 1 << slot;
     Handle done = 0;
     u32 code = 0, detail = 0, status = 0;
     Result closed = 0, closed_all = 0, r, waited = -1;
+    pl_error = 0;
     snprintf(msg, cap, "The 3DS could not start connecting.");
     if (!ac_held && R_FAILED(acInit())) return false;
     ac_held = true;
@@ -164,10 +167,10 @@ bool pl_connect(int slot, char *msg, size_t cap) {
         fclose(f);
     }
     if (ok) snprintf(msg, cap, "The 3DS connected to the internet with it.");
-    else if (code)
-        snprintf(msg, cap, "Check that the network is in range, on 2.4 GHz, and the password is right. Error %03lu-%04lu.",
-                 (unsigned long)(code / 10000), (unsigned long)(code % 10000));
-    else snprintf(msg, cap, "Check that the network is in range, on 2.4 GHz, and the password is right.");
+    else { // the app explains the code
+        pl_error = code;
+        *msg = 0;
+    }
     return ok;
 }
 

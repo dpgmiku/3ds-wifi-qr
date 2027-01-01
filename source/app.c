@@ -22,9 +22,9 @@
 #define C_DKGREEN RGB(59, 109, 17)
 
 enum { ST_SLOT, ST_ROW, ST_MAIN, ST_PLAIN, ST_DANGER };
-enum { S_HOME, S_SD, S_SCAN, S_FOUND, S_KNOWN, S_SWAP, S_NET, S_EDIT, S_BASIC, S_IP, S_PROXY, S_TOOLS, S_ORDER, S_SHARE,
+enum { S_HOME, S_SD, S_SCAN, S_FOUND, S_KNOWN, S_SWAP, S_NET, S_EDIT, S_BASIC, S_IP, S_PROXY, S_TOOLS, S_ORDER, S_SHARE, S_SHARE_ALL, S_RECEIVED,
        S_BACKUPS, S_DNS, S_ASK, S_DONE, S_MSG };
-enum { A_GO, A_EMPTY, A_SHARE, A_REPAIR, A_KEEP, A_CONNECT, A_ASK_ONLY, A_ONLY, A_USE_ALL, A_ASK_ALL, A_GRAB, A_SAVE_ORDER, A_TEST_ALL, A_SCAN, A_TYPE, A_NET, A_PAGE, A_SAVE_NEW, A_NEW_SD, A_EVICT, A_USE, A_PARK, A_TEST, A_SHOW, A_COPY,
+enum { A_GO, A_EMPTY, A_ASK_SHARE_ALL, A_SHARE_ALL, A_NEXT_CODE, A_ADD_ALL, A_SHARE, A_REPAIR, A_KEEP, A_CONNECT, A_ASK_ONLY, A_ONLY, A_USE_ALL, A_ASK_ALL, A_GRAB, A_SAVE_ORDER, A_TEST_ALL, A_SCAN, A_TYPE, A_NET, A_PAGE, A_SAVE_NEW, A_NEW_SD, A_EVICT, A_USE, A_PARK, A_TEST, A_SHOW, A_COPY,
        A_EDIT, A_SAVE_EDIT, A_KNOWN_UPDATE, A_KNOWN_NEW, A_F_NAME, A_F_PASS, A_F_SEC, A_F_DHCP, A_F_ADDR, A_F_ADNS,
        A_F_PROXY, A_F_HOST, A_F_PORT, A_F_AUTH, A_F_PUSER, A_F_PPASS, A_F_MTU, A_DNS_SET, A_DNS_TYPE, A_BACKUP,
        A_RESTORE, A_IMPORT, A_ASK_DELETE, A_ASK_RESTORE, A_DELETE, A_RESTART, A_QUIT, A_LEAVE_EDIT };
@@ -35,7 +35,7 @@ bool app_dirty = true, app_quit;
 
 static int screen, page, cur, next_screen, back_screen, evict_for; // evict_for: -1 = new network, else index
 static bool show_pass, edit_new, edit_basic;
-static char title[128], body[220], toast[120], ask_yes[32], restore_file[40];
+static char title[128], body[320], toast[120], ask_yes[32], restore_file[40];
 static int ask_act;
 static int order[SLOT_COUNT], order_before[SLOT_COUNT], held = -1; // changing the order; held = place being moved
 static bool dragging, from_home;
@@ -44,6 +44,11 @@ static enum { UNTESTED, WORKS, FAILS } tested[SLOT_COUNT];
 static int signal_of[SLOT_COUNT] = {-1, -1, -1}; // last measured, -1 = never
 #define QR_VERSION 12 // enough for the longest name and password
 static uint8_t qr_code[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION)];
+static net_info pack[MAX_NETS];   // networks being shared or received
+static int pack_n, pack_part_no, pack_parts, pack_set = -1, pack_new;
+static uint8_t pack_from[MAX_NETS]; // the code each one came in
+static uint64_t pack_got;         // which codes have been received
+static const char *fail_brief[SLOT_COUNT] = {"No connection", "No connection", "No connection"};
 static wifi_slot ed;
 static struct { char ssid[80], pass[80]; int enc; } eb; // basic fields being edited
 static wifi_creds found;
@@ -62,7 +67,7 @@ static void go(int s) {
     dragging = false;
     if (s == S_HOME || s == S_SD || s == S_BACKUPS) page = 0;
     if (s == S_HOME) { store_want = -1; measure(); }
-    if (s == S_SCAN) { cam_ok = false; *toast = 0; scan_mode = scan_quiet = 0; }
+    if (s == S_SCAN) { cam_ok = false; *toast = 0; pack_set = -1; pack_got = 0; scan_mode = scan_quiet = 0; }
     build();
 }
 static void message(const char *t, const char *b, int then) {
@@ -111,7 +116,7 @@ static int in_slot(int slot) { // index in nets, or -1 if the place is empty
 }
 static const char *slot_state(int slot) {
     return in_slot(slot) < 0 ? store_aside(slot) >= 0 ? "Waiting on SD card" : "Tap to add" : store_dirty[slot] ? "Restart needed" : slot == active ? "Connected"
-         : tested[slot] == WORKS ? "Works" : tested[slot] == FAILS ? "No connection" : "Not tested";
+         : tested[slot] == WORKS ? "Works" : tested[slot] == FAILS ? fail_brief[slot] : "Not tested";
 }
 // Name of what is in a place, or waiting for it. False if the place is empty.
 static bool place_name(int slot, char out[33]) {
@@ -275,11 +280,12 @@ static void build(void) {
         add(8, 202, 304, 30, ST_MAIN, A_GO, S_EDIT, "Done", NULL);
         break;
     case S_TOOLS:
-        row(&y, 32, ST_ROW, A_TEST_ALL, 0, "Test all 3 and measure signal", NULL);
-        row(&y, 32, ST_ROW, A_BACKUP, 0, "Back up all networks", NULL);
-        row(&y, 32, ST_ROW, A_GO, S_BACKUPS, "Restore a backup", NULL);
-        row(&y, 32, ST_ROW, A_IMPORT, 0, "Import from WifiManager", NULL);
-        row(&y, 32, ST_ROW, A_GO, S_DNS, "Change DNS for all networks", NULL);
+        row(&y, 27, ST_ROW, A_TEST_ALL, 0, "Test all 3 and measure signal", NULL);
+        row(&y, 27, ST_ROW, A_BACKUP, 0, "Back up all networks", NULL);
+        row(&y, 27, ST_ROW, A_GO, S_BACKUPS, "Restore a backup", NULL);
+        row(&y, 27, ST_ROW, A_IMPORT, 0, "Import from WifiManager", NULL);
+        row(&y, 27, ST_ROW, A_GO, S_DNS, "Change DNS for all networks", NULL);
+        row(&y, 27, ST_ROW, A_ASK_SHARE_ALL, 0, "Share all with another 3DS", NULL);
         add(8, 198, 304, 34, ST_PLAIN, A_GO, S_HOME, "Back", NULL);
         break;
     case S_ORDER: // same rows as the home screen, so picking one up there does not make them jump
@@ -319,6 +325,15 @@ static void build(void) {
         if (ask_act == A_REPAIR) add(8, 198, 150, 34, ST_PLAIN, A_KEEP, 0, "Keep as it is", NULL);
         else add(8, 198, 150, 34, ST_PLAIN, A_GO, back_screen, "Cancel", NULL);
         add(162, 198, 150, 34, ask_act == A_DELETE ? ST_DANGER : ST_MAIN, ask_act, 0, ask_yes, NULL);
+        break;
+    case S_SHARE_ALL:
+        if (pack_parts > 1) row(&(int){148}, 34, ST_ROW, A_NEXT_CODE, 0, "Next code", NULL);
+        add(8, 186, 304, 46, ST_MAIN, A_GO, S_TOOLS, "Done", NULL);
+        break;
+    case S_RECEIVED:
+        y = 84;
+        row(&y, 46, ST_MAIN, A_ADD_ALL, 0, "Add all", NULL);
+        add(8, 198, 304, 34, ST_PLAIN, A_GO, S_HOME, "Cancel", NULL);
         break;
     case S_SHARE:
         add(8, 186, 304, 46, ST_MAIN, A_GO, S_NET, "Done", NULL);
@@ -433,6 +448,11 @@ static bool connect_slot(const char *verb, int slot, char *msg, size_t cap) {
     say(t);
     app_draw(); pl_present();
     bool ok = pl_connect(slot, msg, cap);
+    if (!ok && !*msg) {
+        const char *why = connect_error(pl_error, &fail_brief[slot]);
+        if (pl_error) snprintf(msg, cap, "%s (Error 003-%04u)", why, (unsigned)(pl_error % 10000));
+        else snprintf(msg, cap, "%s", why);
+    } else if (!ok) fail_brief[slot] = "No connection";
     tested[slot] = ok ? WORKS : FAILS;
     measure();
     *toast = 0;
@@ -441,7 +461,7 @@ static bool connect_slot(const char *verb, int slot, char *msg, size_t cap) {
 
 // A test must not change what the 3DS is connected to.
 static void switch_back(int before, char *note, size_t cap) {
-    char msg[120];
+    char msg[240];
     *note = 0;
     if (before < 0) { pl_disconnect(); return; }
     if (active == before) return;
@@ -462,6 +482,21 @@ static void move_held(int to) { // the others close up around it
     build();
 }
 
+static bool show_part(void) {
+    static uint8_t tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION)];
+    int len = pack_part(pack, pack_n, pack_part_no, tmp);
+    return qrcodegen_encodeBinary(tmp, len, qr_code, qrcodegen_Ecc_LOW, 1, 10, qrcodegen_Mask_AUTO, true);
+}
+
+static bool already_have(const net_info *w) {
+    net_info h;
+    for (int i = 0; i < net_count; i++) {
+        net_info_from(&nets[i].data, &h);
+        if (h.ssid_len == w->ssid_len && !memcmp(h.ssid, w->ssid, h.ssid_len) && !strcmp(h.pass, w->pass)) return true;
+    }
+    return false;
+}
+
 static void pick_up(int slot) { // from the home screen, which turns into the order screen
     if (locked()) return;
     for (int i = 0; i < SLOT_COUNT; i++) order[i] = order_before[i] = i;
@@ -473,7 +508,7 @@ static void pick_up(int slot) { // from the home screen, which turns into the or
 
 static void act(int a, int arg) {
     const char *e;
-    char t[120], n[33];
+    char t[240], n[33];
     *toast = 0;
     switch (a) {
     case A_GO:
@@ -521,6 +556,54 @@ static void act(int a, int arg) {
         finish(store_use(cur, -1), t, true);
         break;
     case A_PARK: if (!locked()) finish(store_park(cur), "Moved to the SD card", true); break;
+    case A_ASK_SHARE_ALL: {
+        int skipped = 0;
+        pack_n = 0;
+        for (int i = 0; i < net_count; i++) { // those on this 3DS come first
+            bool twice = false;
+            if (!net_info_from(&nets[i].data, &pack[pack_n])) { skipped++; continue; }
+            for (int k = 0; k < pack_n; k++) twice |= !memcmp(&pack[k], &pack[pack_n], sizeof *pack);
+            if (!twice) pack_n++;
+        }
+        if (!pack_n) { message("Nothing to share", "There are no networks with a known password.", S_TOOLS); break; }
+        snprintf(t, sizeof t, "The other 3DS gets %d network%s with all passwords, so only show the code to someone you trust.%s",
+                 pack_n, pack_n == 1 ? "" : "s", skipped ? " Some networks are left out, because their password is not known." : "");
+        ask("Share all networks?", t, "Show code", A_SHARE_ALL, S_TOOLS);
+        break;
+    }
+    case A_SHARE_ALL:
+        pack_parts = pack_count(pack, pack_n);
+        pack_part_no = 0;
+        if (show_part()) go(S_SHARE_ALL);
+        else message("Cannot be shared", "The code could not be made.", S_TOOLS);
+        break;
+    case A_NEXT_CODE:
+        pack_part_no = (pack_part_no + 1) % pack_parts;
+        show_part();
+        app_dirty = true;
+        break;
+    case A_ADD_ALL: {
+        int added = 0;
+        bool changed = false;
+        e = NULL;
+        for (int i = 0; !e && i < pack_n; i++) {
+            static wifi_slot s;
+            if (already_have(&pack[i])) continue;
+            store_new(&s, pack[i].ssid, pack[i].ssid_len, pack[i].pass, pack[i].enc);
+            int slot = store_only_active() ? -1 : store_free_slot(); // free places first, the rest on the SD card
+            e = slot >= 0 ? store_add_slot(&s, slot) : store_add_sd(&s);
+            if (!e) { added++; changed |= slot >= 0; }
+        }
+        if (e) {
+            snprintf(t, sizeof t, "%d of %d networks were added. %s", added, pack_new, e);
+            message("Not all were added", t, S_HOME);
+            break;
+        }
+        snprintf(t, sizeof t, "%d network%s added", added, added == 1 ? "" : "s");
+        if (changed) finish(NULL, t, true);
+        else message(t, "They are on the SD card, because all three connections are in use.", S_HOME);
+        break;
+    }
     case A_SHARE: {
         static uint8_t tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION)];
         char text[WIFI_QR_MAX];
@@ -539,19 +622,19 @@ static void act(int a, int arg) {
         int slot = nets[cur].slot;
         if (store_dirty[slot]) { ask_restart_first(S_NET); break; }
         bool ok = connect_slot("Connecting to", slot, t, sizeof t);
-        message(ok ? "Connected" : "No connection",
+        message(ok ? "Connected" : fail_brief[slot],
                 ok ? "The 3DS may choose by itself again once you close this app, or after sleep or a restart. To be sure, "
                      "pick \"Always use this network\"." : t, S_NET);
         break;
     }
     case A_TEST: {
         int slot = nets[cur].slot, before = pl_active_slot();
-        char note[60], all[200];
+        char note[60], all[320];
         if (store_dirty[slot]) { ask_restart_first(S_NET); break; }
         bool ok = connect_slot("Testing", slot, t, sizeof t);
         switch_back(before, note, sizeof note);
         snprintf(all, sizeof all, "%s %s", t, note);
-        message(ok ? "It works" : "No connection", all, S_NET);
+        message(ok ? "It works" : fail_brief[slot], all, S_NET);
         break;
     }
     case A_TEST_ALL: {
@@ -709,6 +792,7 @@ static void go_back(void) {
     case S_BACKUPS: case S_DNS: act(A_GO, S_TOOLS); break;
     case S_NET: act(A_GO, home_of(cur)); break;
     case S_SHARE: act(A_GO, S_NET); break;
+    case S_SHARE_ALL: act(A_GO, S_TOOLS); break;
     case S_ASK: act(A_GO, back_screen); break;
     case S_MSG: act(A_GO, next_screen); break;
     case S_FOUND: act(A_SCAN, 0); break;
@@ -788,7 +872,40 @@ void app_tick(void) {
 bool app_wants_camera(void) { return screen == S_SCAN; }
 void app_camera_error(void) { message("Camera not available", "You can type the network in instead.", S_HOME); }
 
+// One of the codes from "Share all with another 3DS". They may come in any order.
+static void use_pack(const char *data, int len) {
+    static net_info in[PACK_MAX / 4];
+    int part, parts, set, n = unpack_part(data, len, &part, &parts, &set, in, PACK_MAX / 4);
+    scan_quiet = 0;
+    if (n < 0) { say("This code is from a different version of the app."); return; }
+    if (set != pack_set || parts != pack_parts) { pack_set = set; pack_parts = parts; pack_got = 0; pack_n = 0; }
+    if (!(pack_got >> part & 1)) {
+        int at = 0; // keep the sender's order, whatever order the codes come in
+        while (at < pack_n && pack_from[at] < part) at++;
+        if (n > MAX_NETS - pack_n) n = MAX_NETS - pack_n;
+        memmove(&pack[at + n], &pack[at], (pack_n - at) * sizeof *pack);
+        memmove(&pack_from[at + n], &pack_from[at], pack_n - at);
+        for (int i = 0; i < n; i++) { pack[at + i] = in[i]; pack_from[at + i] = part; }
+        pack_n += n;
+        pack_got |= 1ULL << part;
+    }
+    int got = 0;
+    for (int i = 0; i < parts; i++) got += pack_got >> i & 1;
+    if (got < parts) {
+        char t[80];
+        snprintf(t, sizeof t, "%d of %d codes read. Now show the next one.", got, parts);
+        say(t);
+        return;
+    }
+    *toast = 0;
+    pack_new = 0;
+    for (int i = 0; i < pack_n; i++) pack_new += !already_have(&pack[i]);
+    if (pack_new) go(S_RECEIVED);
+    else message("Nothing new", "This 3DS already has all of these networks.", S_HOME);
+}
+
 static void use_code(const char *text, int len) {
+    if (is_pack(text, len)) { use_pack(text, len); return; }
     const char *e = wifi_qr_parse(text, len, &found);
     if (e) { say(e); scan_quiet = 0; return; }
     store_new(&ed, found.ssid, found.ssid_len, found.pass, found.sec == SEC_WPA ? ENC_WPA2_AES : ENC_OPEN);
@@ -808,7 +925,7 @@ void app_camera(const uint16_t *frame) {
     scan_mode = (scan_mode + 1) % SCAN_MODES;
     if (r == SCAN_OK) { use_code(text, len); return; }
     if (r == SCAN_UNREADABLE) { say("Code seen. Hold still, or move a little closer or further away."); scan_quiet = 0; }
-    if (++scan_quiet == 12) *toast = 0;
+    if (++scan_quiet == 12 && !pack_got) *toast = 0; // the count of codes stays
 }
 
 // Saves what the camera sees, to find out why a code is not read.
@@ -856,8 +973,8 @@ static void draw_signal(surface *s, int x, int y, int level, uint16_t on, uint16
     for (int i = 0; i < 3; i++) gfx_rect(s, x + i * 6, y + 8 - i * 4, 4, 4 + i * 4, i < level ? on : off);
 }
 
-static void draw_code(void) { // as large as fits, on white for the scanner's sake
-    int n = qrcodegen_getSize(qr_code), px = SCR_H / (n + 6), x0 = (400 - n * px) / 2, y0 = (SCR_H - n * px) / 2;
+static void draw_code(int margin) { // as large as fits, on white for the scanner's sake
+    int n = qrcodegen_getSize(qr_code), px = SCR_H / (n + margin), x0 = (400 - n * px) / 2, y0 = (SCR_H - n * px) / 2;
     gfx_fill(&top, C_WHITE);
     for (int y = 0; y < n; y++)
         for (int x = 0; x < n; x++)
@@ -865,7 +982,22 @@ static void draw_code(void) { // as large as fits, on white for the scanner's sa
 }
 
 static void draw_top(void) {
-    if (screen == S_SHARE) { draw_code(); return; }
+    if (screen == S_SHARE) { draw_code(6); return; }
+    if (screen == S_SHARE_ALL) { draw_code(3); return; } // only our own scanner reads it, so size matters more than margin
+    if (screen == S_RECEIVED) {
+        gfx_fill(&top, C_NAVY);
+        gfx_text(&top, &font_big, 24, 20, 352, C_PALE, "Networks");
+        for (int i = 0, k = 0; i < pack_n && k < 9; i++) {
+            bool more = k == 8 && pack_n > 9, have = already_have(&pack[i]);
+            char m[48];
+            if (more) snprintf(m, sizeof m, "and %d more", pack_n - 8);
+            else snprintf(m, sizeof m, "%s", pack[i].ssid);
+            gfx_text(&top, &font_small, 24, 52 + k * 20, 220, have && !more ? C_SOFT : C_PALE, m);
+            if (have && !more) gfx_text(&top, &font_small, 260, 52 + k * 20, 130, C_SOFT, "already here");
+            k++;
+        }
+        return;
+    }
     char n[33], p[65], a[80], b[24], where[48] = "";
     if (screen == S_SCAN || screen == S_FOUND || screen == S_KNOWN) {
         if (cam_ok) { draw_camera(); return; }
@@ -917,7 +1049,7 @@ static void draw_top(void) {
                          "The same three connections, in the same order, as in System Settings. The 3DS picks one by itself. "
                          "To choose, tap one. To change the order, drag the handle or press X.");
         gfx_text(&top, &font_small, 24, 212, 250, C_SOFT, "START: exit");
-        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.7.1");
+        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.8.0");
     }
     if (*toast) {
         gfx_rect(&top, 0, 176, 400, 30, C_BLUE);
@@ -981,6 +1113,21 @@ void app_draw(void) {
     case S_KNOWN: h = n; t = "You already have a network with this name."; break;
     case S_SWAP: h = "Make room"; t = "All three connections are in use. Which one should move to the SD card?"; break;
     case S_ASK: case S_MSG: h = title; t = body; break;
+    case S_SHARE_ALL: {
+        static char c[32];
+        snprintf(c, sizeof c, pack_parts > 1 ? "Code %d of %d" : "All networks", pack_part_no + 1, pack_parts);
+        h = c;
+        t = pack_parts > 1 ? "On the other 3DS, choose \"Scan QR code\" in this app. Show all codes, in any order."
+                           : "On the other 3DS, choose \"Scan QR code\" in this app. Phones cannot read this code.";
+        break;
+    }
+    case S_RECEIVED: {
+        static char c[32];
+        snprintf(c, sizeof c, "%d new network%s", pack_new, pack_new == 1 ? "" : "s");
+        h = c;
+        t = "Free connections are filled first, the rest go to the SD card.";
+        break;
+    }
     case S_SHARE:
         slot_name(&nets[cur].data, n);
         h = n;

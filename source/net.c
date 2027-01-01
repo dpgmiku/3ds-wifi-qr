@@ -220,3 +220,96 @@ const char *wifi_qr_make(const wifi_slot *s, char out[WIFI_QR_MAX]) { // longest
     strcpy(o, ";;");
     return NULL;
 }
+
+// ---- Several networks in one code ------------------------------------------
+
+#define PACK_HEAD 7
+#define PACK_ROOM (PACK_MAX - PACK_HEAD - 2)
+
+bool net_info_from(const wifi_slot *s, net_info *o) {
+    const slot_net *n = slot_active(s);
+    memset(o, 0, sizeof *o);
+    slot_name(s, o->ssid);
+    slot_pass(s, o->pass);
+    o->ssid_len = n->ssid_len;
+    o->enc = n->enc;
+    size_t len = strlen(o->pass);
+    if (n->enc == ENC_OPEN) { memset(o->pass, 0, sizeof o->pass); return true; }
+    return n->enc >= ENC_WPA && n->enc <= ENC_WPA2_AES && len >= 8 && len <= 63;
+}
+
+static int info_size(const net_info *n) { return 3 + n->ssid_len + (int)strlen(n->pass); }
+
+int pack_count(const net_info *n, int count) {
+    int parts = 1, used = 0;
+    for (int i = 0; i < count; i++) {
+        if (used + info_size(&n[i]) > PACK_ROOM) { parts++; used = 0; }
+        used += info_size(&n[i]);
+    }
+    return parts;
+}
+
+int pack_part(const net_info *n, int count, int part, uint8_t out[PACK_MAX]) {
+    int at = 0, used = 0, o = PACK_HEAD;
+    memcpy(out, "WQN1", 4);
+    out[4] = part;
+    out[5] = pack_count(n, count);
+    out[6] = crc16_arc((const uint8_t *)n, count * sizeof *n); // tells sets apart
+    for (int i = 0; i < count; i++) {
+        int size = info_size(&n[i]), pl = size - 3 - n[i].ssid_len;
+        if (used + size > PACK_ROOM) { at++; used = 0; }
+        used += size;
+        if (at != part) continue;
+        out[o++] = n[i].ssid_len; out[o++] = n[i].enc; out[o++] = pl;
+        memcpy(out + o, n[i].ssid, n[i].ssid_len); o += n[i].ssid_len;
+        memcpy(out + o, n[i].pass, pl); o += pl;
+    }
+    uint16_t crc = crc16_arc(out, o);
+    out[o++] = crc; out[o++] = crc >> 8;
+    return o;
+}
+
+bool is_pack(const char *d, int len) { return len >= 4 && !memcmp(d, "WQN", 3); }
+
+int unpack_part(const char *data, int len, int *part, int *parts, int *set, net_info *out, int max) {
+    const uint8_t *d = (const uint8_t *)data;
+    if (len < PACK_HEAD + 2 || memcmp(d, "WQN1", 4) || crc16_arc(d, len - 2) != (d[len - 2] | d[len - 1] << 8)) return -1;
+    *part = d[4]; *parts = d[5]; *set = d[6];
+    if (*parts < 1 || *parts > 64 || *part >= *parts) return -1;
+    int i = PACK_HEAD, end = len - 2, n = 0;
+    while (i < end) {
+        if (i + 3 > end) return -1;
+        int sl = d[i], enc = d[i + 1], pl = d[i + 2];
+        i += 3;
+        bool open = enc == ENC_OPEN;
+        if (sl < 1 || sl > 32 || i + sl + pl > end || (open ? pl != 0 : enc < ENC_WPA || enc > ENC_WPA2_AES || pl < 8 || pl > 63)) return -1;
+        if (n >= max) return -1;
+        net_info *o = &out[n++];
+        memset(o, 0, sizeof *o);
+        memcpy(o->ssid, d + i, sl); i += sl;
+        memcpy(o->pass, d + i, pl); i += pl;
+        if (memchr(o->ssid, 0, sl) || memchr(o->pass, 0, pl)) return -1;
+        o->ssid_len = sl; o->enc = enc;
+    }
+    return n;
+}
+
+const char *connect_error(uint32_t code, const char **brief) {
+    int c = code % 10000; // shown as 003-xxxx
+    if (c == 1099 || (c >= 4000 && c <= 4199)) {
+        *brief = "Not in range";
+        return "The 3DS cannot find this network. It may be out of range, switched off, or only on 5 GHz, which the 3DS does not support.";
+    }
+    if (c >= 1400 && c <= 1403) { *brief = "Wrong password?"; return "The password is probably wrong."; }
+    if (c >= 1100 && c <= 1199) {
+        *brief = "Not accepted";
+        return "The network is there, but did not let the 3DS in. Most likely the password is wrong. A weak signal can also cause this.";
+    }
+    if (c >= 2100 && c <= 2199) { *brief = "No internet"; return "The Wi-Fi itself seems to work, but it has no internet connection."; }
+    if (c >= 3000 && c <= 3099) {
+        *brief = "No internet";
+        return "The Wi-Fi works, but the internet does not. Hotels and cafes often need you to sign in with the browser first.";
+    }
+    *brief = "No connection";
+    return "Check that the network is in range, on 2.4 GHz, and the password is right.";
+}

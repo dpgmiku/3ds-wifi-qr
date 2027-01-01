@@ -32,10 +32,12 @@ bool pl_keyboard(kb_kind k, const char *h, char *b, size_t cap) {
     strcpy(b, typed); return true;
 }
 static int switches;
+uint32_t pl_error;
 bool pl_connect(int s, char *m, size_t cap) {
     switches++;
     live = s == bad_slot ? -1 : s;
     snprintf(m, cap, "Result for %d.", s + 1);
+    if (s == bad_slot) *m = 0;
     return s != bad_slot;
 }
 void pl_disconnect(void) { live = -1; }
@@ -128,6 +130,59 @@ static void share(void) {
     app_free();
 }
 
+static void grab_top(uint16_t *f) { for (int y = 0; y < 240; y++) for (int x = 0; x < 400; x++) f[y * 400 + x] = top.px[x * 240 + 239 - y]; }
+
+// All networks from one 3DS to another, codes shown in reverse order.
+static void move_all(void) {
+    static wifi_slot sent[24];
+    for (int count = 1; count <= 20; count += count < 7 ? 1 : 13) for (int longest = 0; longest < 2; longest++) {
+        fresh(); store_forget(); nand[0] = mk("Net 0 first", "password 0"); boot();
+        for (int i = 0; i < count; i++) {
+            char n[40], p[70];
+            if (longest) { snprintf(n, sizeof n, "%02d\u017c%028d", i, i); snprintf(p, sizeof p, "%063d", i * 7919); }
+            else { snprintf(n, sizeof n, "FRITZ!Box 7590 %02d", i); snprintf(p, sizeof p, "1234567890%08d", i); }
+            store_new(&sent[i], n, strlen(n), p, i == 2 ? ENC_WPA : ENC_WPA2_AES);
+            if (i == 1) store_new(&sent[i], n, strlen(n), "", ENC_OPEN);
+            if (!i) { nand[0] = sent[0]; boot(); } else assert(!store_add_sd(&sent[i]));
+        }
+        tap("Tools"); tap("Share all"); if (count == 6 && !longest) shot("all_ask"); tap("Show code"); app_draw();
+        static uint16_t f[40][96000]; int parts = 0;
+        do { app_draw(); grab_top(f[parts++]); if (has("Next")) tap("Next"); app_draw(); grab_top(f[39]); } while (memcmp(f[39], f[0], sizeof *f) && parts < 39);
+        if (!longest) printf("%d networks: %d code%s\n", count, parts, parts == 1 ? "" : "s");
+        if (!longest && count <= 6) assert(parts == 1);
+        if (count == 6 && !longest) shot("all_code");
+        // the other console: one network of its own, and one it already has
+        fresh(); store_forget(); nand[0] = mk("Mine", "minemine1"); nand[1] = sent[0]; boot(); tap("Scan");
+        for (int i = parts - 1; i >= 0; i--) {
+            for (int k = 0; k < 12 && app_wants_camera(); k++) app_camera(f[i]);
+            if (i && count == 20 && !longest) { shot("all_part"); for (int k = 0; k < 20; k++) app_camera((uint16_t[96000]){0}); assert(app_wants_camera()); }
+        }
+        assert(!app_wants_camera());
+        if (count == 1) { assert(has("OK")); continue; } // nothing new
+        if (count == 20 && !longest) shot("all_received");
+        tap("Add all"); if (has("Later")) tap("Later"); else tap("OK");
+        assert(net_count == count + 1 && nand[2].net.ssid_len);
+        assert(!memcmp(&nand[2].net, &sent[1].net, sizeof sent[1].net)); // the sender's order decides
+        for (int i = 0; i < count; i++) {
+            bool found = false;
+            for (int k = 0; k < net_count; k++) found |= !memcmp(&nets[k].data.net, &sent[i].net, sizeof sent[i].net);
+            assert(found);
+        }
+    }
+    // damaged and hostile codes are refused
+    static net_info in[80]; int a, b, c; static uint8_t d[300]; net_info one; net_info_from(&sent[0], &one);
+    int len = pack_part(&one, 1, 0, d); assert(unpack_part((char *)d, len, &a, &b, &c, in, 80) == 1);
+    for (int i = 0; i < 200000; i++) {
+        uint8_t m[300]; int l = len; memcpy(m, d, len);
+        for (int k = rand() % 5; k >= 0; k--) m[4 + rand() % (len - 4)] = rand();
+        if (rand() % 2) { uint16_t z = crc16_arc(m, l - 2); m[l - 2] = z; m[l - 1] = z >> 8; }
+        int r = unpack_part((char *)m, rand() % 4 ? l : rand() % l, &a, &b, &c, in, 80);
+        for (int k = 0; k < r; k++) assert(in[k].ssid_len && in[k].ssid_len <= 32 && strlen(in[k].pass) < 64);
+    }
+    const char *q; assert(strstr(connect_error(31099, &q), "range") && strstr(connect_error(31401, &q), "password") && !strcmp(q, "Wrong password?"));
+    app_free();
+}
+
 static void write_back(void) {
     fresh(); nand[0] = mk("Home", "secret123"); nand[1] = mk("Cafe", "cafepass1"); memcpy(service, nand, sizeof nand);
     boot(); live = 0; app_tick();
@@ -177,7 +232,7 @@ int main(int argc, char **argv) {
     const char *qr = argc > 1 ? argv[1] : NULL; // 400x240 RGB565, WIFI:S:CafeGuest;T:WPA;P:flatwhite42;;
     mkdir("shots", 0777);
     if (argc > 2 && !strcmp(argv[1], "--screens")) { screens(argv[2]); return 0; }
-    share(); restarts = writes = 0;
+    share(); move_all(); restarts = writes = 0;
     write_back();
 
     fresh(); boot(); // nothing saved: refuses to write
@@ -227,8 +282,8 @@ int main(int argc, char **argv) {
     assert(!memcmp(&nets[store_find("Home", 4)].data, &home, 0xC00));
     boot(); live = 0; app_tick(); shot("home_full"); // numbered like System Settings, and which one is in use
     assert(btns[1].slot == 0 && !strcmp(btns[1].label, "Office") && strstr(btns[1].sub, "Connected"));
-    bad_slot = 2; tap("Tools"); tap("Test all"); shot("tested");
-    assert(strstr(btns[2].sub, "Works") && strstr(btns[3].sub, "No connection"));
+    bad_slot = 2; pl_error = 31099; tap("Tools"); tap("Test all"); shot("tested");
+    assert(strstr(btns[2].sub, "Works") && strstr(btns[3].sub, "Not in range"));
     assert(live == 0); // testing switches back
     app_draw(); // bars: three for the first, two for the second, none for the one that failed
     #define BAR(row, i) (bottom.px[(8 + 304 - 54 + (i) * 6 + 1) * 240 + 239 - (btns[row].y + 22 + 4)])

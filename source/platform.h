@@ -26,6 +26,7 @@ int pl_signal(void);
 // Switches to one of the three and stays there as long as the app runs. Blocks
 // while trying; fills msg with a sentence for the user.
 bool pl_connect(int slot, char *msg, size_t cap);
+extern uint32_t pl_error; // Nintendo's code for the last failed connection, 0 if it gave none
 void pl_disconnect(void); // end our connection and let the 3DS choose by itself
 // The 3DS's network service keeps its own copy of the connections and can save
 // the one in use over ours. Ends every connection and clears its copy of the

@@ -22,6 +22,22 @@ const char *wifi_qr_parse(const char *text, size_t len, wifi_creds *out);
 struct wifi_slot_s;
 const char *wifi_qr_make(const struct wifi_slot_s *s, char out[WIFI_QR_MAX]);
 
+// Several networks in as few codes as possible, for another 3DS with this app.
+// One code holds: "WQN1", part, parts, set, then per network: name length,
+// security, password length, name, password; and a CRC-16 of it all.
+#define PACK_MAX 271 // what a version 10 code holds, the densest the camera reads reliably
+typedef struct { char ssid[33], pass[65]; uint8_t ssid_len, enc; } net_info;
+bool net_info_from(const struct wifi_slot_s *s, net_info *out); // false if it cannot be shared
+int pack_count(const net_info *n, int count);                   // how many codes are needed
+int pack_part(const net_info *n, int count, int part, uint8_t out[PACK_MAX]); // returns its length
+bool is_pack(const char *data, int len);
+// Returns how many networks it holds, or -1 if damaged.
+int unpack_part(const char *data, int len, int *part, int *parts, int *set, net_info *out, int max);
+
+// What Nintendo's support pages say about a failed connection. `brief` fits
+// next to a connection, the return value is a full sentence or two.
+const char *connect_error(uint32_t code, const char **brief);
+
 void wpa_pmk(const char *pass, const uint8_t *ssid, size_t ssid_len, uint8_t out[32]);
 uint16_t crc16_arc(const uint8_t *p, size_t n);
 
