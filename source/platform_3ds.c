@@ -102,18 +102,30 @@ static Result ac_setting(u16 command, int slot) { // ac:i; slot -1 = command wit
 
 typedef struct { u16 set; u16 size; u32 value; const void *data; } live_field; // size 0 = a number
 
+// A service refuses a request whose text buffer has an unexpected number,
+// before it does anything. The numbers are not documented, so find them.
+#define WRONG_FORM ((Result)0xD9001830)
+static u8 live_buffer;
+
 static Result live_set(const live_field *f) {
     u32 *cmd = getThreadCommandBuffer();
-    if (f->size) {
-        cmd[0] = IPC_MakeHeader(f->set, 0, 2);
-        cmd[1] = IPC_Desc_StaticBuffer(f->size, 0);
-        cmd[2] = (u32)f->data;
-    } else {
-        cmd[0] = IPC_MakeHeader(f->set, 1, 0);
-        cmd[1] = f->value;
+    Result r = 0;
+    for (int attempt = 0; attempt < (f->size ? 16 : 1); attempt++) {
+        int id = (live_buffer + attempt) & 15; // the one that worked last comes first
+        if (f->size) {
+            cmd[0] = IPC_MakeHeader(f->set, 0, 2);
+            cmd[1] = IPC_Desc_StaticBuffer(f->size, id);
+            cmd[2] = (u32)f->data;
+        } else {
+            cmd[0] = IPC_MakeHeader(f->set, 1, 0);
+            cmd[1] = f->value;
+        }
+        r = svcSendSyncRequest(*acGetSessionHandle());
+        if (R_SUCCEEDED(r)) r = cmd[1];
+        if (f->size && R_SUCCEEDED(r)) live_buffer = id;
+        if (r != WRONG_FORM) break;
     }
-    Result r = svcSendSyncRequest(*acGetSessionHandle());
-    return R_SUCCEEDED(r) ? (Result)cmd[1] : r;
+    return r;
 }
 
 // Every "set" command has its "get" right before it.
@@ -153,6 +165,7 @@ bool pl_live_update(int slot, const wifi_slot *s) {
             ok = false;
             if (log) fprintf(log, "  set %03X: %08lX, stopped, nothing changed\n", f[i].set, (unsigned long)r);
         }
+    if (log && ok) fprintf(log, "  all set, buffer %d\n", live_buffer);
     if (ok) {
         ok = R_SUCCEEDED(r = ac_setting(0x402, slot));
         if (log) fprintf(log, "  update: %08lX\n", (unsigned long)r);

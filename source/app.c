@@ -940,7 +940,7 @@ static void draw_top(void) {
                          "The same three connections, in the same order, as in System Settings. The 3DS picks one by itself. "
                          "To choose, tap one. To change the order, drag the handle or press X.");
         gfx_text(&top, &font_small, 24, 212, 250, C_SOFT, "START: exit");
-        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR test 2");
+        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR test 3");
     }
     if (*toast) {
         gfx_rect(&top, 0, 176, 400, 30, C_BLUE);
