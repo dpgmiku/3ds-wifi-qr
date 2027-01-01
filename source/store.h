@@ -13,6 +13,8 @@ typedef struct {
 extern entry nets[MAX_NETS];
 extern int net_count;
 extern bool store_changed;       // a console slot was changed in this session
+extern bool store_dirty[SLOT_COUNT]; // which ones: the 3DS uses them after a restart
+extern int store_want;           // place to fill first if it is free, or -1
 extern const char *store_locked; // why nothing may be written, or NULL
 
 // Functions returning const char* give NULL on success or a message to show.

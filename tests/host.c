@@ -11,6 +11,8 @@
 #include <sys/stat.h>
 
 static wifi_slot nand[3], pending[3];
+static int live = -1, bad_slot = -1;
+int pl_active_slot(void) { return live; }
 static int fail_write, corrupt, fail_commit, restarts, writes;
 static const char *typed;
 bool pl_slot_read(int i, void *o) { memcpy(o, &pending[i], 0xC00); return true; }
@@ -27,7 +29,7 @@ bool pl_keyboard(kb_kind k, const char *h, char *b, size_t cap) {
     if (!typed || strlen(typed) >= cap) return false;
     strcpy(b, typed); return true;
 }
-bool pl_test_connection(int s, char *m, size_t cap) { snprintf(m, cap, "Connected to slot %d.", s + 1); return true; }
+bool pl_test_connection(int s, char *m, size_t cap) { snprintf(m, cap, "Result for %d.", s + 1); return s != bad_slot; }
 bool pl_restart(void) { restarts++; return true; }
 void pl_present(void) {}
 
@@ -68,6 +70,7 @@ static void scan(const char *file) {
     FILE *h = fopen(file, "rb"); assert(h && fread(f, 2, 96000, h) == 96000); fclose(h);
     for (int i = 0; i < 6 && app_wants_camera(); i++) app_camera(f); // the scanner alternates between modes
 }
+static void open_sd(const char *n) { tap("SD card"); while (!has(n)) tap("More"); tap(n); }
 static bool on_sd(const char *n) { int i = store_find(n, strlen(n)); return i >= 0 && nets[i].slot < 0; }
 static int in_slot(const char *n) { int i = store_find(n, strlen(n)); return i < 0 ? -1 : nets[i].slot; }
 
@@ -132,15 +135,19 @@ int main(int argc, char **argv) {
     shot("swap"); wifi_slot home = nand[0]; tap("Home"); tap("Later");
     assert(on_sd("Home") && in_slot("Office") == 0 && net_count == 4);
     assert(!memcmp(&nets[store_find("Home", 4)].data, &home, 0xC00));
-    shot("home_full");
+    boot(); live = 0; app_tick(); shot("home_full"); // numbered like System Settings, and which one is in use
+    assert(btns[1].slot == 0 && !strcmp(btns[1].label, "Office") && strstr(btns[1].sub, "Connected"));
+    bad_slot = 2; tap("Tools"); tap("Test all"); shot("tested");
+    assert(strstr(btns[2].sub, "Works") && strstr(btns[3].sub, "No connection"));
+    bad_slot = live = -1; app_tick();
     // bring it back
-    tap("Home"); shot("net_sd"); tap("Use on"); tap("Office"); tap("Later"); assert(in_slot("Home") == 0 && on_sd("Office") && net_count == 4);
+    open_sd("Home"); shot("net_sd"); tap("Use on"); tap("Office"); tap("Later"); assert(in_slot("Home") == 0 && on_sd("Office") && net_count == 4);
 
     // failures never lose a network or change the console
     wifi_slot before[3]; memcpy(before, nand, sizeof before);
     for (int m = 0; m < 3; m++) {
         fail_write = m == 0; corrupt = m == 1; fail_commit = m == 2;
-        tap("Office"); tap("Use on"); tap("Home"); assert(has("OK")); if (!m) shot("error"); tap("OK");
+        open_sd("Office"); tap("Use on"); tap("Home"); assert(has("OK")); if (!m) shot("error"); tap("OK");
         fail_write = corrupt = fail_commit = 0;
         assert(!memcmp(before, nand, sizeof before) && !memcmp(before, pending, sizeof before));
         assert(net_count == 4 && in_slot("Home") == 0 && on_sd("Office"));
@@ -180,10 +187,14 @@ int main(int argc, char **argv) {
     w->version = 1; w->multi_enable = 1; w->multi_type = 1; w->multi_count = 1; w->multi[0] = mk("WPSnet", "wpspass99").net; w->dhcp = w->auto_dns = 1; w->mtu = 1400; w->crc = slot_crc(w);
     wifi_slot wps = *w; boot(); assert(in_slot("WPSnet") == 2);
     tap("WPSnet"); tap("Edit"); tap("Name and"); assert(has("OK")); tap("OK"); tap("Cancel"); tap("Move to SD"); tap("Later");
-    assert(on_sd("WPSnet") && !slot_used(&nand[2])); tap("WPSnet"); tap("Use on"); tap("Later"); assert(!memcmp(&nand[1], &wps, 0xC00));
+    assert(on_sd("WPSnet") && !slot_used(&nand[2])); open_sd("WPSnet"); tap("Use on"); tap("Later"); assert(!memcmp(&nand[1], &wps, 0xC00));
+    // tapping an empty place fills exactly that one
+    if (qr) { app_touch(160, btns[3].y + 5); scan(qr); tap("Save"); shot("done3"); tap("Later"); assert(in_slot("CafeGuest") == 2); }
 
     // everything deleted: the stored template still allows adding
-    while (net_count) { app_touch(160, btns[1].y + 5); tap("Delete"); tap("Delete"); if (has("Later")) tap("Later"); }
+    while (net_count) {
+        int k = 1; while (k < 4 && !strcmp(btns[k].label, "None")) k++;
+        app_touch(160, btns[k].y + 5); tap("Delete"); tap("Delete"); if (has("Later")) tap("Later"); }
     boot(); assert(!store_locked && !net_count); shot("empty");
     // START with pending changes asks, second press leaves
     store_changed = true; app_keys(K_START); assert(!app_quit); shot("quit"); app_keys(K_START); assert(app_quit);

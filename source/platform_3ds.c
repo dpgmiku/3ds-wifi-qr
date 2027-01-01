@@ -43,46 +43,98 @@ bool pl_keyboard(kb_kind kind, const char *hint, char *buf, size_t cap) {
 
 // ---- Connection test -------------------------------------------------------
 
-// Connects with one access point mask and reports the network actually reached.
-static bool connect_with(u8 mask, char ssid[33], u32 *code) {
-    static acuConfig conf;
-    Handle done = 0;
-    u32 status = 0;
-    bool ok = false;
-    if (R_FAILED(acInit())) return false;
-    if (R_SUCCEEDED(svcCreateEvent(&done, RESET_ONESHOT)) && R_SUCCEEDED(ACU_CreateDefaultConfig(&conf)) &&
-        R_SUCCEEDED(ACU_SetNetworkArea(&conf, 2)) && R_SUCCEEDED(ACU_SetAllowApType(&conf, mask)) &&
-        R_SUCCEEDED(ACU_SetRequestEulaVersion(&conf)) && R_SUCCEEDED(ACU_ConnectAsync(&conf, done))) {
-        svcWaitSynchronization(done, 30000000000LL);
-        ok = R_SUCCEEDED(ACU_GetStatus(&status)) && status == 3; // 3 = internet
-        if (ok) ACU_GetSSID(ssid);
-        else ACU_GetLastErrorCode(code);
-    }
-    if (done) svcCloseHandle(done);
+// Per 3dbrew: 1, 2 or 4 for the first, second or third connection, 0 for none.
+static int active_mask(void) {
+    u32 status = 0, wifi = 0;
+    if (R_FAILED(ACU_GetStatus(&status)) || status != 3 || R_FAILED(ACU_GetWifiStatus(&wifi))) return 0;
+    return wifi & 7;
+}
+int pl_active_slot(void) {
+    if (R_FAILED(acInit())) return -1;
+    int m = active_mask();
     acExit();
-    return ok;
+    return m == 1 ? 0 : m == 2 ? 1 : m == 4 ? 2 : -1;
+}
+
+// CloseAsync (8) ends our own connection, CloseAllAsync (0x19) every one.
+static Result ac_close(u16 command) {
+    Handle done = 0;
+    Result r = svcCreateEvent(&done, RESET_ONESHOT);
+    if (R_FAILED(r)) return r;
+    u32 *cmd = getThreadCommandBuffer();
+    cmd[0] = IPC_MakeHeader(command, 0, 4);
+    cmd[1] = IPC_Desc_CurProcessId();
+    cmd[3] = IPC_Desc_SharedHandles(1);
+    cmd[4] = done;
+    r = svcSendSyncRequest(*acGetSessionHandle());
+    if (R_SUCCEEDED(r)) r = cmd[1];
+    if (R_SUCCEEDED(r)) svcWaitSynchronization(done, 5000000000LL);
+    svcCloseHandle(done);
+    return r;
+}
+
+static bool wait_mask(int want, int tenths) { // the status follows a moment after the event
+    for (int i = 0; i < tenths; i++) {
+        if (active_mask() == want) return true;
+        svcSleepThread(100000000LL);
+    }
+    return false;
 }
 
 bool pl_test_connection(int slot, char *msg, size_t cap) {
-    static wifi_slot s;
-    char want[33];
-    u32 code = 0;
-    if (!pl_slot_read(slot, &s)) { snprintf(msg, cap, "The 3DS could not start the test."); return false; }
-    slot_name(&s, want);
-    // Luma3DS counts the slot bits from 0, libctru's header from 1. Try both
-    // and only trust the one that reached the network we asked for.
-    for (int first = 0; first < 2; first++) {
-        char got[64] = "";
-        u32 c = 0;
-        if (connect_with(1 << (slot + first), got, &c) && !strncmp(got, want, 32)) {
-            snprintf(msg, cap, "Connected to %s.", want);
-            return true;
-        }
-        if (!code) code = c;
+    static acuConfig conf;
+    const int want = 1 << slot;
+    Handle done = 0;
+    u32 code = 0, detail = 0, status = 0;
+    Result closed = 0, closed_all = 0, r, waited = -1;
+    snprintf(msg, cap, "The 3DS could not start the test.");
+    if (R_FAILED(acInit())) return false;
+
+    if (active_mask() == want) { // the best proof there is, so leave it alone
+        snprintf(msg, cap, "The 3DS is online through this connection right now.");
+        acExit();
+        return true;
     }
-    snprintf(msg, cap, "Check the password and that the network is in range and on 2.4 GHz. Code %03lu-%04lu.",
-             (unsigned long)(code / 10000), (unsigned long)(code % 10000));
-    return false;
+    // A second connection cannot be opened next to a running one.
+    ACU_GetStatus(&status);
+    if (status != 1) {
+        closed = ac_close(0x8);
+        if (!wait_mask(0, 10)) { closed_all = ac_close(0x19); wait_mask(0, 30); }
+    }
+    bool ok = false;
+    r = svcCreateEvent(&done, RESET_ONESHOT);
+    if (R_SUCCEEDED(r)) r = ACU_CreateDefaultConfig(&conf);
+    if (R_SUCCEEDED(r)) r = ACU_SetNetworkArea(&conf, 2);
+    if (R_SUCCEEDED(r)) r = ACU_SetAllowApType(&conf, want);
+    if (R_SUCCEEDED(r)) r = ACU_SetRequestEulaVersion(&conf);
+    if (R_SUCCEEDED(r)) r = ACU_ConnectAsync(&conf, done);
+    if (R_SUCCEEDED(r)) {
+        waited = svcWaitSynchronization(done, 30000000000LL);
+        ok = wait_mask(want, waited ? 1 : 50);
+    }
+    if (!ok) { ACU_GetLastErrorCode(&code); ACU_GetLastDetailErrorCode(&detail); }
+    u32 end = 0, wifi = 0;
+    ACU_GetStatus(&end);
+    ACU_GetWifiStatus(&wifi);
+    if (done) svcCloseHandle(done);
+    ac_close(0x8); // let the 3DS choose a connection by itself again
+    acExit();
+
+    // No names or passwords in here, so it can be shared.
+    FILE *f = fopen(SD_ROOT "/wifi-qr/connection-test.txt", "a");
+    if (f) {
+        fprintf(f, "connection %d: %s, status %lu, close %08lX %08lX, connect %08lX, wait %08lX, end %lu/%lu, error %lu/%lu\n",
+                slot + 1, ok ? "ok" : "failed", (unsigned long)status, (unsigned long)closed, (unsigned long)closed_all,
+                (unsigned long)r, (unsigned long)waited, (unsigned long)end, (unsigned long)wifi, (unsigned long)code,
+                (unsigned long)detail);
+        fclose(f);
+    }
+    if (ok) snprintf(msg, cap, "The 3DS connected to the internet with it.");
+    else if (code)
+        snprintf(msg, cap, "Check that the network is in range, on 2.4 GHz, and the password is right. Error %03lu-%04lu.",
+                 (unsigned long)(code / 10000), (unsigned long)(code % 10000));
+    else snprintf(msg, cap, "Check that the network is in range, on 2.4 GHz, and the password is right.");
+    return ok;
 }
 
 bool pl_restart(void) { return R_SUCCEEDED(APT_HardwareResetAsync()); }
@@ -156,6 +208,7 @@ int main(void) {
 
     if (frame && app_init()) {
         int misses = 0;
+        u64 last = osGetTime();
         while (aptMainLoop() && !app_quit) {
             hidScanInput();
             u32 k = hidKeysDown(), keys = 0;
@@ -173,6 +226,7 @@ int main(void) {
                 else if (++misses > 20) { camera_close(); app_camera_error(); }
             } else camera_close();
 
+            if (osGetTime() - last > 2000) { app_tick(); last = osGetTime(); }
             if (app_dirty) { app_draw(); pl_present(); }
             else gspWaitForVBlank();
         }

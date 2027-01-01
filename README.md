@@ -1,8 +1,8 @@
-# WiFi QR 0.2.1
+# WiFi QR 0.3.0
 
 Manages Wi-Fi networks on a homebrewed 3DS. Scan the QR code Android shows under "Share", or type a network in.
 
-**Status:** 0.2.0 runs on a real 3DS, but did not read QR codes. 0.2.1 changes the scanner and needs to be tried on a console.
+**Status:** scanning and saving work on a real 3DS. The connection test was rewritten in 0.3.0 and needs to be tried there.
 
 ## Build
 
@@ -39,6 +39,7 @@ camera sees as `/3ds/wifi-qr/camera.bmp`. A readable code in that photo contains
 
 - `networks/*.bin`: one network each, raw 0xC00-byte slots, the same format WifiManager uses.
 - `backups/*.wqb`: all networks in one file.
+- `connection-test.txt`: technical results of connection tests, without names or passwords.
 - `template.bin`: a blank network in this console's format.
 
 **These files contain passwords in plain text.**
