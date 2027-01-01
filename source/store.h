@@ -37,7 +37,7 @@ const char *store_delete(int i);
 const char *store_reorder(const int order[SLOT_COUNT]);
 const char *store_dns_all(bool automatic, const uint8_t d1[4], const uint8_t d2[4]);
 
-// "Only use this one": the other two wait on the SD card and remember their
+// "Always use this network": the other two wait on the SD card and remember their
 // places. A 3DS can only join what is saved on it, so this is a sure choice.
 const char *store_only(int slot);
 const char *store_use_all(int *left); // left = how many stay on the SD card because their place was taken

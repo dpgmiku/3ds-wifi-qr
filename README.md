@@ -1,4 +1,4 @@
-# 3DS WiFi QR 0.7.0
+# 3DS WiFi QR 0.7.1
 
 Manages Wi-Fi networks on a homebrewed 3DS. Scan the QR code Android shows under "Share", or type a network in.
 
@@ -36,7 +36,7 @@ camera sees as `/3ds/wifi-qr/camera.bmp`. A readable code in that photo contains
 ## Choosing a connection
 
 - **Connect now** switches right away and holds while the app is open. Afterwards the 3DS may choose by itself again.
-- **Only use this one** moves the others to the SD card, so the 3DS has nothing else to choose. **Use all again** puts them
+- **Always use this network** moves the others to the SD card, so the 3DS has nothing else to choose. **Use all again** puts them
   back in the same places. Both need a restart.
 - **Test connection** tries a connection, measures its signal and then switches back. **Test all 3** under Tools does this for
   every connection, which shows the ones in range. The bars on the home screen are the last measurement; only the connection
@@ -63,7 +63,7 @@ they are still there and offers to repair them. Use **Restart now** rather than 
 - `networks/*.bin`: one network each, raw 0xC00-byte slots, the same format WifiManager uses.
 - `backups/*.wqb`: all networks in one file.
 - `connection-test.txt`: technical results of connection tests, without names or passwords.
-- `aside.bin`: which places the networks set aside by "Only use this one" belong to.
+- `aside.bin`: which places the networks set aside by "Always use this network" belong to.
 - `intent.bin`: the last change, to check after a restart that the 3DS kept it.
 - `template.bin`: a blank network in this console's format.
 

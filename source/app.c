@@ -208,8 +208,8 @@ static void build(void) {
         if (rdy) {
             bool on = nets[cur].slot == active && !store_dirty[active];
             row(&y, 36, ST_MAIN, A_CONNECT, 0, on ? "Connected" : "Connect now", NULL);
-            row(&y, 34, ST_ROW, A_SHARE, 0, "Share as QR code", NULL);
-            add(8, y, 150, 34, ST_ROW, A_ASK_ONLY, 0, "Only use this one", NULL);
+            row(&y, 34, ST_ROW, A_ASK_ONLY, 0, "Always use this network", NULL);
+            add(8, y, 150, 34, ST_ROW, A_SHARE, 0, "Share QR code", NULL);
             add(162, y, 150, 34, ST_ROW, A_TEST, 0, "Test connection", NULL);
             y += 38;
             add(8, y, 150, 34, ST_ROW, A_EDIT, 0, "Edit", NULL);
@@ -219,7 +219,7 @@ static void build(void) {
             add(162, y, 150, 34, ST_ROW, A_PARK, 0, "Move to SD card", NULL);
         } else {
             row(&y, 36, ST_MAIN, A_USE, 0, "Use on this 3DS", NULL);
-            row(&y, 34, ST_ROW, A_SHARE, 0, "Share as QR code", NULL);
+            row(&y, 34, ST_ROW, A_SHARE, 0, "Share QR code", NULL);
             row(&y, 34, ST_ROW, A_EDIT, 0, "Edit", NULL);
             row(&y, 34, ST_ROW, A_SHOW, 0, show_pass ? "Hide password" : "Show password", NULL);
             row(&y, 34, ST_ROW, A_COPY, 0, "Make a copy", NULL);
@@ -541,7 +541,7 @@ static void act(int a, int arg) {
         bool ok = connect_slot("Connecting to", slot, t, sizeof t);
         message(ok ? "Connected" : "No connection",
                 ok ? "The 3DS may choose by itself again once you close this app, or after sleep or a restart. To be sure, "
-                     "pick \"Only use this one\"." : t, S_NET);
+                     "pick \"Always use this network\"." : t, S_NET);
         break;
     }
     case A_TEST: {
@@ -571,12 +571,12 @@ static void act(int a, int arg) {
         for (int i = 0; i < SLOT_COUNT; i++) others += i != nets[cur].slot && in_slot(i) >= 0;
         if (!others) { message("Already the only one", "No other connection is ready on this 3DS.", S_NET); break; }
         slot_name(&nets[cur].data, n);
-        snprintf(t, sizeof t, "Only use %s?", n);
+        snprintf(t, sizeof t, "Always use %s?", n);
         ask(t, "The others wait on the SD card, so the 3DS cannot choose them. If this one is out of range, the 3DS stays "
-               "offline. \"Use all again\" brings them back.", "Only this one", A_ONLY, S_NET);
+               "offline. \"Use all again\" brings them back.", "Always use it", A_ONLY, S_NET);
         break;
     }
-    case A_ONLY: finish(store_only(nets[cur].slot), "Only using this one", true); break;
+    case A_ONLY: finish(store_only(nets[cur].slot), "Only this network now", true); break;
     case A_ASK_ALL:
         ask("Use all again?", "The connections waiting on the SD card go back to their places.", "Use all", A_USE_ALL, S_HOME);
         break;
@@ -917,7 +917,7 @@ static void draw_top(void) {
                          "The same three connections, in the same order, as in System Settings. The 3DS picks one by itself. "
                          "To choose, tap one. To change the order, drag the handle or press X.");
         gfx_text(&top, &font_small, 24, 212, 250, C_SOFT, "START: exit");
-        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.7.0");
+        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.7.1");
     }
     if (*toast) {
         gfx_rect(&top, 0, 176, 400, 30, C_BLUE);
@@ -957,7 +957,7 @@ static void draw_button(const button *b, bool focus) {
     } else if (b->style == ST_ROW) {
         int sw = gfx_width(&font_small, b->sub);
         if (sw > 150) sw = 150;
-        gfx_text(&bottom, &font_small, b->x + 12, ty, b->w - 34 - sw, ink, b->label);
+        gfx_text(&bottom, &font_small, b->x + 12, ty, b->w - (sw ? 34 + sw : 20), ink, b->label);
         gfx_text(&bottom, &font_small, b->x + b->w - 12 - sw, ty, 150, C_GREY, b->sub);
     } else {
         int w = gfx_width(&font_small, b->label);
