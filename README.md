@@ -1,3 +1,57 @@
-# WiFi QR
+# WiFi QR 0.2.0
 
-Nintendo 3DS homebrew that adds and manages Wi-Fi networks, with QR code scanning.
+Manages Wi-Fi networks on a homebrewed 3DS. Scan the QR code Android shows under "Share", or type a network in.
+
+**Status: not yet run on a console.** See "What is tested".
+
+## Build
+
+Push this folder to a GitHub repository and download `wifi-qr.3dsx` from the Actions run, or use Docker:
+
+    docker run --rm -v "$PWD":/src -w /src devkitpro/devkitarm make
+
+Copy `wifi-qr.3dsx` to `/3ds/` on the SD card and start it from the Homebrew Launcher.
+
+## Before the first run
+
+- Make a NAND backup in GodMode9. The app writes to the system's config save.
+- Have one WPA2 network saved that the 3DS already uses.
+
+## How it stays safe
+
+- It writes nothing until it can recompute the checksum and WPA key of a network the console saved itself.
+- Before the first change in a session it backs up everything. The five newest automatic backups are kept.
+- A network that leaves a slot is written to the SD card, and checked, before the slot is touched.
+- Every slot is read back before the change is committed, and undone if it differs.
+
+## Files on the SD card (`/3ds/wifi-qr/`)
+
+- `networks/*.bin`: one network each, raw 0xC00-byte slots, the same format WifiManager uses.
+- `backups/*.wqb`: all networks in one file.
+- `template.bin`: a blank network in this console's format.
+
+**These files contain passwords in plain text.**
+
+## Limits
+
+- WPA3-only and 5 GHz networks do not work on a 3DS.
+- WEP and WPS networks can be used, moved and backed up, but their name and password cannot be edited.
+- Changes need a restart.
+- Chinese, Japanese and Korean names work, but show as boxes.
+
+## What is tested
+
+`tests/host.c` runs the real interface and storage code on a PC against a simulated console, including failed writes,
+a missing SD card folder, damaged backups and 20,000 random inputs:
+
+    pip install qrcode pillow
+    python3 tools/make_test_qr.py "WIFI:S:CafeGuest;T:WPA;P:flatwhite42;;" qr.bin
+    gcc -fsanitize=address,undefined -D_GNU_SOURCE -Isource -Isource/quirc tests/host.c \
+        source/app.c source/gfx.c source/font.c source/net.c source/store.c source/quirc/*.c -lm -o host && ./host qr.bin
+
+`source/platform_3ds.c` (camera, keyboard, settings, connection test, restart) only runs on a console and is compile-checked.
+
+## Credits
+
+Written from scratch. Format facts from LiquidFenrir's WifiManager and 3dbrew. Bundled: quirc (ISC) and a bitmap of
+Inter (OFL). The Makefile is from devkitPro's 3ds-examples.
