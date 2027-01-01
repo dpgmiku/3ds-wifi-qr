@@ -103,6 +103,32 @@ static void rate(int n, char **f) {
 void pl_quiet_network(const bool empty[3]) { live = -1; for (int i = 0; i < 3; i++) if (empty[i]) memset(&service[i], 0, 0xC00); }
 
 // What the 3DS shows must be what its own scanner reads, whatever the name.
+static int live_fails, live_overwrites;
+bool pl_live_update(int i, const struct wifi_slot_s *s) {
+    live = -1;
+    if (live_overwrites) { memcpy(nand, service, sizeof nand); memcpy(pending, nand, sizeof nand); } // it saves its old copy
+    if (live_fails) return false;
+    memcpy(&service[i], s, 0xC00);
+    return true;
+}
+
+static void live_change(void) {
+    for (int m = 0; m < 4; m++) { // works, refuses, overwrites the settings, connects to nothing
+        fresh(); nand[0] = mk("Home", "secret123"); nand[1] = mk("Cafe", "cafepass1"); memcpy(service, nand, sizeof nand);
+        store_forget(); boot(); live = 0; app_tick();
+        app_touch(160, btns[2].y + 20); tap("Edit"); tap("Name and"); typed = "newpass99"; tap("Password"); tap("Done"); tap("Save"); tap("Later");
+        app_touch(160, btns[2].y + 20); wifi_slot want[3]; memcpy(want, nand, sizeof want);
+        live_fails = m == 1; live_overwrites = m == 2; bad_slot = m == 3 ? 1 : -1;
+        tap("Try without"); if (!m) shot("live"); tap("OK");
+        live_fails = live_overwrites = 0; bad_slot = -1;
+        assert(!memcmp(nand, want, sizeof want) && !memcmp(pending, want, sizeof want)); // saved settings are never lost
+        assert(store_changed == (m != 0) && has(m ? "Try without" : "Connected"));
+        if (!m) { live = 1; power_cycle(); assert(!memcmp(nand, want, sizeof want)); } // and the service now agrees
+    }
+    store_dirty[0] = store_dirty[1] = true; assert(store_live(1)); // two changes: refuses
+    live = -1; app_free();
+}
+
 static void share(void) {
     static const char *const n[][2] = {{"Home", "secret123"}, {"a;b:c\\,\"d\"", "p;a:s\\s,\"x\""}, {"Za\u017c\u00f3\u0142\u0107 Stra\u00dfe", "pass w\u00f6rd"},
         {"12345678901234567890123456789012", "123456789012345678901234567890123456789012345678901234567890123"},
@@ -175,7 +201,7 @@ int main(int argc, char **argv) {
     const char *qr = argc > 1 ? argv[1] : NULL; // 400x240 RGB565, WIFI:S:CafeGuest;T:WPA;P:flatwhite42;;
     mkdir("shots", 0777);
     if (argc > 2 && !strcmp(argv[1], "--screens")) { screens(argv[2]); return 0; }
-    share(); restarts = writes = 0;
+    share(); live_change(); restarts = writes = 0;
     write_back();
 
     fresh(); boot(); // nothing saved: refuses to write

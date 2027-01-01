@@ -24,7 +24,7 @@
 enum { ST_SLOT, ST_ROW, ST_MAIN, ST_PLAIN, ST_DANGER };
 enum { S_HOME, S_SD, S_SCAN, S_FOUND, S_KNOWN, S_SWAP, S_NET, S_EDIT, S_BASIC, S_IP, S_PROXY, S_TOOLS, S_ORDER, S_SHARE,
        S_BACKUPS, S_DNS, S_ASK, S_DONE, S_MSG };
-enum { A_GO, A_EMPTY, A_SHARE, A_REPAIR, A_KEEP, A_CONNECT, A_ASK_ONLY, A_ONLY, A_USE_ALL, A_ASK_ALL, A_GRAB, A_SAVE_ORDER, A_TEST_ALL, A_SCAN, A_TYPE, A_NET, A_PAGE, A_SAVE_NEW, A_NEW_SD, A_EVICT, A_USE, A_PARK, A_TEST, A_SHOW, A_COPY,
+enum { A_GO, A_EMPTY, A_LIVE, A_SHARE, A_REPAIR, A_KEEP, A_CONNECT, A_ASK_ONLY, A_ONLY, A_USE_ALL, A_ASK_ALL, A_GRAB, A_SAVE_ORDER, A_TEST_ALL, A_SCAN, A_TYPE, A_NET, A_PAGE, A_SAVE_NEW, A_NEW_SD, A_EVICT, A_USE, A_PARK, A_TEST, A_SHOW, A_COPY,
        A_EDIT, A_SAVE_EDIT, A_KNOWN_UPDATE, A_KNOWN_NEW, A_F_NAME, A_F_PASS, A_F_SEC, A_F_DHCP, A_F_ADDR, A_F_ADNS,
        A_F_PROXY, A_F_HOST, A_F_PORT, A_F_AUTH, A_F_PUSER, A_F_PPASS, A_F_MTU, A_DNS_SET, A_DNS_TYPE, A_BACKUP,
        A_RESTORE, A_IMPORT, A_ASK_DELETE, A_ASK_RESTORE, A_DELETE, A_RESTART, A_QUIT, A_LEAVE_EDIT };
@@ -194,7 +194,8 @@ static void build(void) {
         bool rdy = nets[cur].slot >= 0;
         if (rdy) {
             bool on = nets[cur].slot == active && !store_dirty[active];
-            row(&y, 36, ST_MAIN, A_CONNECT, 0, on ? "Connected" : "Connect now", NULL);
+            if (store_dirty[nets[cur].slot]) row(&y, 36, ST_MAIN, A_LIVE, 0, "Try without restart", NULL);
+            else row(&y, 36, ST_MAIN, A_CONNECT, 0, on ? "Connected" : "Connect now", NULL);
             row(&y, 34, ST_ROW, A_SHARE, 0, "Share as QR code", NULL);
             add(8, y, 150, 34, ST_ROW, A_ASK_ONLY, 0, "Only use this one", NULL);
             add(162, y, 150, 34, ST_ROW, A_TEST, 0, "Test connection", NULL);
@@ -508,6 +509,18 @@ static void act(int a, int arg) {
         finish(store_use(cur, -1), t, true);
         break;
     case A_PARK: if (!locked()) finish(store_park(cur), "Moved to the SD card", true); break;
+    case A_LIVE: {
+        say("Updating the 3DS, this takes a moment...");
+        app_draw(); pl_present();
+        int slot = nets[cur].slot;
+        e = store_live(slot);
+        *toast = 0;
+        if (e) { message("Please restart", e, S_NET); break; }
+        bool ok = connect_slot("Connecting to", slot, t, sizeof t);
+        if (!ok) store_dirty[slot] = store_changed = true; // not proven, so keep asking for a restart
+        message(ok ? "It worked" : "Not sure yet", ok ? "The 3DS uses your change without a restart." : t, S_NET);
+        break;
+    }
     case A_SHARE: {
         static uint8_t tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION)];
         char text[WIFI_QR_MAX];
@@ -896,7 +909,7 @@ static void draw_top(void) {
                          "The same three connections, in the same order, as in System Settings. The 3DS picks one by itself. "
                          "To choose, tap one. To change the order, drag the handle or press X.");
         gfx_text(&top, &font_small, 24, 212, 250, C_SOFT, "START: exit");
-        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.6.0");
+        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.6 TEST");
     }
     if (*toast) {
         gfx_rect(&top, 0, 176, 400, 30, C_BLUE);

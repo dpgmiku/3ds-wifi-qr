@@ -44,6 +44,9 @@ const char *store_use_all(int *left); // left = how many stay on the SD card bec
 int store_aside(int slot);            // index in nets of the network waiting for this place, or -1
 bool store_only_active(void);
 
+// EXPERIMENT: uses one changed place without a restart.
+const char *store_live(int slot);
+
 // Makes sure our changes are the last thing written before a restart.
 const char *store_before_restart(void);
 // After a start: a place where the 3DS put an earlier network back over our

@@ -93,6 +93,86 @@ static Result ac_setting(u16 command, int slot) { // ac:i; slot -1 = command wit
     return R_SUCCEEDED(r) ? (Result)cmd[1] : r;
 }
 
+// ---- Experiment: changing the network service's own copy ---------------------
+//
+// ac:i edits one connection at a time in a work area: load, change field by
+// field, then "update" puts it into the service's copy. Until then nothing has
+// happened, so any failing step can simply stop. We do not ask it to save:
+// our version is already in the settings.
+
+typedef struct { u16 set; u16 size; u32 value; const void *data; } live_field; // size 0 = a number
+
+static Result live_set(const live_field *f) {
+    u32 *cmd = getThreadCommandBuffer();
+    if (f->size) {
+        cmd[0] = IPC_MakeHeader(f->set, 0, 2);
+        cmd[1] = IPC_Desc_StaticBuffer(f->size, 0);
+        cmd[2] = (u32)f->data;
+    } else {
+        cmd[0] = IPC_MakeHeader(f->set, 1, 0);
+        cmd[1] = f->value;
+    }
+    Result r = svcSendSyncRequest(*acGetSessionHandle());
+    return R_SUCCEEDED(r) ? (Result)cmd[1] : r;
+}
+
+// Every "set" command has its "get" right before it.
+static Result live_same(const live_field *f, bool *same) {
+    static u8 buf[0x100];
+    u32 *cmd = getThreadCommandBuffer(), *st = getThreadStaticBuffers(), keep[2] = {st[0], st[1]};
+    memset(buf, 0, sizeof buf);
+    cmd[0] = IPC_MakeHeader(f->set - 1, 0, 0);
+    st[0] = IPC_Desc_StaticBuffer(f->size ? f->size : sizeof buf, 0);
+    st[1] = (u32)buf;
+    Result r = svcSendSyncRequest(*acGetSessionHandle());
+    if (R_SUCCEEDED(r)) r = cmd[1];
+    *same = f->size ? !memcmp(buf, f->data, f->size) : (cmd[2] & 0xFFFF) == (f->value & 0xFFFF);
+    st[0] = keep[0]; st[1] = keep[1];
+    return r;
+}
+
+bool pl_live_update(int slot, const wifi_slot *s) {
+    const live_field f[] = {
+        {0x40C, 0, 1}, {0x40E, 0, 1}, // in use, set up by hand
+        {0x410, 0x20, 0, s->net.ssid}, {0x412, 0, s->net.ssid_len}, {0x414, 0, s->net.enc},
+        {0x416, 0x40, 0, s->net.pass}, {0x418, 0x20, 0, s->net.key},
+        {0x448, 0, s->dhcp}, {0x44A, 0, s->auto_dns}, {0x44C, 4, 0, s->ip}, {0x44E, 4, 0, s->gateway}, {0x450, 4, 0, s->mask},
+        {0x452, 4, 0, s->dns1}, {0x454, 4, 0, s->dns2}, {0x456, 0, 0}, // no remembered access point
+        {0x460, 0, s->proxy_enable}, {0x462, 0, s->proxy_auth}, {0x464, 0, s->proxy_port},
+        {0x466, 0x30, 0, s->proxy_url}, {0x468, 0x20, 0, s->proxy_user}, {0x46A, 0x20, 0, s->proxy_pass}, {0x46E, 0, s->mtu}};
+    const int n = sizeof f / sizeof *f;
+    FILE *log = fopen(SD_ROOT "/wifi-qr/connection-test.txt", "a"); // no names or passwords in here
+    const bool none[3] = {false, false, false};
+    pl_quiet_network(none); // not while the connection is in use
+    bool ok = ac_held;
+    Result load = ok ? ACI_LoadNetworkSetting(slot) : -1, init = 0, r = 0;
+    if (ok && R_FAILED(load)) { init = ac_setting(0x406, 1); ok = R_SUCCEEDED(init); } // an empty place cannot be loaded
+    if (log) fprintf(log, "live %d: load %08lX init %08lX\n", slot + 1, (unsigned long)load, (unsigned long)init);
+    for (int i = 0; ok && i < n; i++)
+        if (R_FAILED(r = live_set(&f[i]))) {
+            ok = false;
+            if (log) fprintf(log, "  set %03X: %08lX, stopped, nothing changed\n", f[i].set, (unsigned long)r);
+        }
+    if (ok) {
+        ok = R_SUCCEEDED(r = ac_setting(0x402, slot));
+        if (log) fprintf(log, "  update: %08lX\n", (unsigned long)r);
+    }
+    if (ok) {
+        ok = R_SUCCEEDED(r = ACI_LoadNetworkSetting(slot));
+        if (log) fprintf(log, "  load again: %08lX\n", (unsigned long)r);
+        for (int i = 0; ok && i < n; i++) {
+            bool same;
+            r = live_same(&f[i], &same);
+            if (R_SUCCEEDED(r) && same) continue;
+            if (log) fprintf(log, "  get %03X: %08lX %s\n", f[i].set - 1, (unsigned long)r, same ? "same" : "different");
+            // The name must be right. The other "get" numbers are deduced, so only note them.
+            if (f[i].set == 0x410) ok = false;
+        }
+    }
+    if (log) { fprintf(log, "  result: %s\n", ok ? "ok" : "failed"); fclose(log); }
+    return ok;
+}
+
 void pl_quiet_network(const bool empty[3]) {
     u32 status = 0;
     Result removed[3] = {0}, flushed = 0;
@@ -160,7 +240,20 @@ bool pl_connect(int slot, char *msg, size_t cap) {
                 (unsigned long)detail);
         fclose(f);
     }
-    if (ok) snprintf(msg, cap, "The 3DS connected to the internet with it.");
+    if (ok) {
+        static wifi_slot saved;
+        char got[64] = "", want_name[33];
+        ACU_GetSSID(got);
+        got[32] = 0;
+        if (pl_slot_read(slot, &saved)) slot_name(&saved, want_name); else want_name[0] = 0;
+        bool right = !strcmp(got, want_name);
+        if ((f = fopen(SD_ROOT "/wifi-qr/connection-test.txt", "a"))) {
+            fprintf(f, "  reached the saved network: %s\n", right ? "yes" : "NO, another one");
+            fclose(f);
+        }
+        if (!right) { ok = false; snprintf(msg, cap, "It connected, but to %s. The 3DS still uses the old settings, so it needs a restart.", got); return ok; }
+        snprintf(msg, cap, "The 3DS connected to the internet with it.");
+    }
     else if (code)
         snprintf(msg, cap, "Check that the network is in range, on 2.4 GHz, and the password is right. Error %03lu-%04lu.",
                  (unsigned long)(code / 10000), (unsigned long)(code % 10000));

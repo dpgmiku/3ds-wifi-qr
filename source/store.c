@@ -352,6 +352,20 @@ const char *store_before_restart(void) {
     return pl_commit() && ok ? NULL : "The 3DS could not save the change. Please try again.";
 }
 
+const char *store_live(int slot) {
+    static wifi_slot now;
+    for (int i = 0; i < SLOT_COUNT; i++)
+        if (i != slot && store_dirty[i]) return "More than one connection was changed. This only works for a single one, so please restart.";
+    if (!slot_manual(&raw[slot])) return "This does not work for networks set up with WPS. Please restart.";
+    bool ok = pl_live_update(slot, &raw[slot]), moved = false;
+    for (int i = 0; i < SLOT_COUNT; i++) // whatever the service did, the saved settings stay ours
+        if (!pl_slot_read(i, &now) || !same_net(&now, &raw[i])) moved = pl_slot_write(i, &raw[i]) || moved;
+    if (moved) pl_commit();
+    if (!ok || moved) return "The 3DS did not take it over. Your change is saved and works after a restart.";
+    store_dirty[slot] = store_changed = false;
+    return NULL;
+}
+
 const char *store_repair(void) {
     static wifi_slot in[SLOT_COUNT];
     const char *e = store_backup(true);
