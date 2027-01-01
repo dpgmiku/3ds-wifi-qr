@@ -27,10 +27,6 @@ void pl_disconnect(void); // end our connection and let the 3DS choose by itself
 // The 3DS's network service keeps its own copy of the connections and can save
 // the one in use over ours. Ends every connection and clears its copy of the
 // places in `empty`, so that what we write afterwards is the last word.
-// EXPERIMENT: gives the network service our version of one place, so that no
-// restart is needed. True if it reads back the same. Does not save anything.
-struct wifi_slot_s;
-bool pl_live_update(int slot, const struct wifi_slot_s *s);
 void pl_quiet_network(const bool empty[3]);
 bool pl_restart(void);
 void pl_present(void); // push both screens out now
