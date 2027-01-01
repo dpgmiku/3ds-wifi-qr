@@ -58,7 +58,7 @@ static void shot(const char *name) {
         uint16_t c = 0;
         if (y < 240) c = top.px[x * 240 + 239 - y];
         else if (y >= 244 && x >= 40 && x < 360) c = bottom.px[(x - 40) * 240 + 239 - (y - 244)];
-        fputc((c >> 11) << 3, f); fputc(((c >> 5) & 63) << 2, f); fputc((c & 31) << 3, f);
+        fputc((c >> 11) * 255 / 31, f); fputc(((c >> 5) & 63) * 255 / 63, f); fputc((c & 31) * 255 / 31, f);
     }
     fclose(f);
 }
@@ -128,9 +128,29 @@ static void write_back(void) {
     live = -1; restarts = writes = 0;
 }
 
+// Pictures for the README: host --screens <camera picture of a code for CafeGuest>
+static void screens(const char *code) {
+    fresh();
+    nand[0] = mk("Home", "secret123"); nand[1] = mk("Phone hotspot", "hotspot42");
+    boot(); live = 0; app_tick();
+    tap("Scan");
+    static uint16_t f[96000];
+    FILE *h = fopen(code, "rb"); assert(h && fread(f, 2, 96000, h) == 96000); fclose(h);
+    static uint16_t blank[96000];
+    app_camera(blank); // shows the scan screen without reading the code yet
+    app_show_picture(f); shot("1-scan");
+    scan(code); shot("2-found"); tap("Save"); tap("Restart"); live = 0; boot(); app_tick();
+    tap("Tools"); tap("Test all");
+    app_touch(160, btns[3].y + 20); shot("4-connection"); tap("Back"); shot("3-home");
+    app_touch(290, btns[3].y + 20); app_touch_move(290, btns[0].y + 20); shot("5-order"); app_touch_up(); tap("Cancel");
+    app_touch(160, btns[1].y + 20); tap("Only use"); tap("Only this"); tap("Restart"); live = 0; boot(); app_tick(); shot("6-only");
+    app_free();
+}
+
 int main(int argc, char **argv) {
     const char *qr = argc > 1 ? argv[1] : NULL; // 400x240 RGB565, WIFI:S:CafeGuest;T:WPA;P:flatwhite42;;
     mkdir("shots", 0777);
+    if (argc > 2 && !strcmp(argv[1], "--screens")) { screens(argv[2]); return 0; }
     write_back();
 
     fresh(); boot(); // nothing saved: refuses to write

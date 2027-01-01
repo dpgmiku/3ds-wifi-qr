@@ -762,10 +762,11 @@ static void use_code(const char *text, int len) {
     go(cur >= 0 ? S_KNOWN : S_FOUND);
 }
 
+void app_show_picture(const uint16_t *frame) { memcpy(cam, frame, sizeof cam); cam_ok = app_dirty = true; }
+
 void app_camera(const uint16_t *frame) {
     if (screen != S_SCAN) return;
-    memcpy(cam, frame, sizeof cam);
-    cam_ok = app_dirty = true;
+    app_show_picture(frame);
     const char *text;
     int len;
     scan_result r = scan_frame(cam, scan_mode, &text, &len);
@@ -941,6 +942,7 @@ void app_draw(void) {
 bool app_init(void) {
     if (!scan_init()) return false;
     store_init();
+    *toast = 0;
     go(S_HOME);
     char meant[33], is[33], t[200];
     int undone = store_locked ? -1 : store_undone(meant, is);
