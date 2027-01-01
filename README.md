@@ -1,4 +1,4 @@
-# WiFi QR 0.3.0
+# WiFi QR 0.4.0
 
 Manages Wi-Fi networks on a homebrewed 3DS. Scan the QR code Android shows under "Share", or type a network in.
 

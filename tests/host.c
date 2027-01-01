@@ -143,6 +143,25 @@ int main(int argc, char **argv) {
     // bring it back
     open_sd("Home"); shot("net_sd"); tap("Use on"); tap("Office"); tap("Later"); assert(in_slot("Home") == 0 && on_sd("Office") && net_count == 4);
 
+    // changing the order: drag the last to the top, then with buttons
+    { wifi_slot o[3]; memcpy(o, nand, sizeof o);
+    tap("Tools"); tap("Change order"); shot("order");
+    app_touch(160, btns[2].y + 20); app_touch_move(160, btns[1].y + 20); app_touch_move(160, btns[0].y + 20); shot("order_drag");
+    app_touch_up(); tap("Cancel"); assert(!memcmp(o, nand, sizeof o)); // nothing written before Save
+    tap("Change order"); app_touch(160, btns[2].y + 20); app_touch_move(160, 5); app_touch_up();
+    for (int m = 0; m < 3; m++) { // a failure changes nothing
+        int keep[3] = {2, 0, 1}; wifi_slot p[3]; memcpy(p, pending, sizeof p);
+        fail_write = m == 0; corrupt = m == 1; fail_commit = m == 2;
+        assert(store_reorder(keep) && !memcmp(o, nand, sizeof o) && !memcmp(p, pending, sizeof p));
+        fail_write = corrupt = fail_commit = 0;
+    }
+    tap("Save"); tap("Later");
+    assert(!memcmp(&nand[0], &o[2], 0xC00) && !memcmp(&nand[1], &o[0], 0xC00) && !memcmp(&nand[2], &o[1], 0xC00)); shot("order_done");
+    tap("Tools"); tap("Change order"); app_keys(K_X); app_keys(K_DOWN); app_keys(K_DOWN); shot("order_keys"); app_keys(K_B); // B puts it back
+    app_keys(K_UP); app_keys(K_UP); while (btn_focus) app_keys(K_UP);
+    app_keys(K_X); app_keys(K_DOWN); app_keys(K_DOWN); app_keys(K_A); tap("Save"); tap("Later");
+    assert(!memcmp(nand, o, sizeof o)); }
+
     // failures never lose a network or change the console
     wifi_slot before[3]; memcpy(before, nand, sizeof before);
     for (int m = 0; m < 3; m++) {
@@ -165,7 +184,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < net_count; i++) assert(nets[i].data.dns1[0] == 1 && !nets[i].data.auto_dns);
     tap("Tools"); tap("Restore"); shot("backups");
     int b = -1; for (int i = 0; i < backup_count; i++) if (backups[i][0] == 'm') b = i;
-    assert(b >= 0 && b < 4); app_touch(160, btns[b].y + 5); tap("Restore"); tap("Later");
+    assert(b >= 0); for (int i = 0; i < b / 4; i++) tap("More");
+    app_touch(160, btns[b % 4].y + 5); tap("Restore"); tap("Later");
     assert(!memcmp(before, nand, sizeof before) && on_sd("Office"));
 
     // damaged backup is refused
@@ -203,7 +223,9 @@ int main(int argc, char **argv) {
     srand(1);
     fresh(); nand[0] = mk("Home", "secret123"); boot(); typed = "192.168.0.7";
     for (int i = 0; i < 20000; i++) {
-        if (rand() % 3) app_touch(rand() % 320, rand() % 240); else app_keys(1u << rand() % 10);
+        if (rand() % 3) app_touch(rand() % 320, rand() % 240); else app_keys(1u << rand() % 11);
+        if (rand() % 2) app_touch_move(rand() % 320, rand() % 240);
+        if (rand() % 2) app_touch_up();
         if (i % 50 == 0) app_draw();
         for (int s = 0; s < 3; s++) assert(!slot_used(&nand[s]) || nand[s].crc == slot_crc(&nand[s]));
     }

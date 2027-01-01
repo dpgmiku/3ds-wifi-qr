@@ -33,6 +33,8 @@ const char *store_use(int i, int evict);                   // SD -> slot; evict 
 const char *store_park(int i);                             // slot -> SD
 const char *store_update(int i, const wifi_slot *s);
 const char *store_delete(int i);
+// Place i gets what is now in place order[i]. All three change, or none.
+const char *store_reorder(const int order[SLOT_COUNT]);
 const char *store_dns_all(bool automatic, const uint8_t d1[4], const uint8_t d2[4]);
 
 #define MAX_BACKUPS 64

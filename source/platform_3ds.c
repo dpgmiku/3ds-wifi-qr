@@ -198,7 +198,7 @@ static void on_apt(APT_HookType t, void *p) {
 int main(void) {
     static const struct { u32 from; app_key to; } map[] = {
         {KEY_UP, K_UP}, {KEY_DOWN, K_DOWN}, {KEY_LEFT, K_LEFT}, {KEY_RIGHT, K_RIGHT}, {KEY_A, K_A}, {KEY_B, K_B},
-        {KEY_START, K_START}, {KEY_L, K_L}, {KEY_R, K_R}, {KEY_SELECT, K_SELECT}};
+        {KEY_START, K_START}, {KEY_L, K_L}, {KEY_R, K_R}, {KEY_SELECT, K_SELECT}, {KEY_X, K_X}};
     gfxInit(GSP_RGB565_OES, GSP_RGB565_OES, false);
     osSetSpeedupEnable(true); // faster scanning on New 3DS models
     bool cfg = R_SUCCEEDED(cfguInit());
@@ -217,7 +217,12 @@ int main(void) {
                 touchPosition t;
                 hidTouchRead(&t);
                 app_touch(t.px, t.py);
-            } else if (keys) app_keys(keys);
+            } else if (hidKeysHeld() & KEY_TOUCH) {
+                touchPosition t;
+                hidTouchRead(&t);
+                app_touch_move(t.px, t.py);
+            } else if (hidKeysUp() & KEY_TOUCH) app_touch_up();
+            else if (keys) app_keys(keys);
 
             if (app_wants_camera()) {
                 if (app_dirty) { app_draw(); pl_present(); }

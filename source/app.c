@@ -21,9 +21,9 @@
 #define C_DKGREEN RGB(59, 109, 17)
 
 enum { ST_SLOT, ST_ROW, ST_MAIN, ST_PLAIN, ST_DANGER };
-enum { S_HOME, S_SD, S_SCAN, S_FOUND, S_KNOWN, S_SWAP, S_NET, S_EDIT, S_BASIC, S_IP, S_PROXY, S_TOOLS,
+enum { S_HOME, S_SD, S_SCAN, S_FOUND, S_KNOWN, S_SWAP, S_NET, S_EDIT, S_BASIC, S_IP, S_PROXY, S_TOOLS, S_ORDER,
        S_BACKUPS, S_DNS, S_ASK, S_DONE, S_MSG };
-enum { A_GO, A_EMPTY, A_TEST_ALL, A_SCAN, A_TYPE, A_NET, A_PAGE, A_SAVE_NEW, A_NEW_SD, A_EVICT, A_USE, A_PARK, A_TEST, A_SHOW, A_COPY,
+enum { A_GO, A_EMPTY, A_ORDER, A_GRAB, A_SAVE_ORDER, A_TEST_ALL, A_SCAN, A_TYPE, A_NET, A_PAGE, A_SAVE_NEW, A_NEW_SD, A_EVICT, A_USE, A_PARK, A_TEST, A_SHOW, A_COPY,
        A_EDIT, A_SAVE_EDIT, A_KNOWN_UPDATE, A_KNOWN_NEW, A_F_NAME, A_F_PASS, A_F_SEC, A_F_DHCP, A_F_ADDR, A_F_ADNS,
        A_F_PROXY, A_F_HOST, A_F_PORT, A_F_AUTH, A_F_PUSER, A_F_PPASS, A_F_MTU, A_DNS_SET, A_DNS_TYPE, A_BACKUP,
        A_RESTORE, A_IMPORT, A_ASK_DELETE, A_ASK_RESTORE, A_DELETE, A_RESTART, A_QUIT, A_LEAVE_EDIT };
@@ -36,6 +36,8 @@ static int screen, page, cur, next_screen, back_screen, evict_for; // evict_for:
 static bool show_pass, edit_new, edit_basic;
 static char title[128], body[220], toast[120], ask_yes[32], restore_file[40];
 static int ask_act;
+static int order[SLOT_COUNT], order_before[SLOT_COUNT], held = -1; // changing the order; held = place being moved
+static bool dragging;
 static int active = -1;                       // place in use right now
 static enum { UNTESTED, WORKS, FAILS } tested[SLOT_COUNT];
 static wifi_slot ed;
@@ -51,6 +53,8 @@ static void save_photo(void);
 static void go(int s) {
     screen = s;
     btn_focus = 0;
+    held = -1;
+    dragging = false;
     if (s == S_HOME || s == S_SD || s == S_BACKUPS) page = 0;
     if (s == S_HOME) { store_want = -1; active = pl_active_slot(); }
     if (s == S_SCAN) { cam_ok = false; *toast = 0; scan_mode = scan_quiet = 0; }
@@ -234,12 +238,25 @@ static void build(void) {
         add(8, 202, 304, 30, ST_MAIN, A_GO, S_EDIT, "Done", NULL);
         break;
     case S_TOOLS:
-        row(&y, 32, ST_ROW, A_TEST_ALL, 0, "Test all 3 connections", NULL);
-        row(&y, 32, ST_ROW, A_BACKUP, 0, "Back up all networks", NULL);
-        row(&y, 32, ST_ROW, A_GO, S_BACKUPS, "Restore a backup", NULL);
-        row(&y, 32, ST_ROW, A_IMPORT, 0, "Import from WifiManager", NULL);
-        row(&y, 32, ST_ROW, A_GO, S_DNS, "Change DNS for all networks", NULL);
+        row(&y, 27, ST_ROW, A_TEST_ALL, 0, "Test all 3 connections", NULL);
+        row(&y, 27, ST_ROW, A_ORDER, 0, "Change order", NULL);
+        row(&y, 27, ST_ROW, A_BACKUP, 0, "Back up all networks", NULL);
+        row(&y, 27, ST_ROW, A_GO, S_BACKUPS, "Restore a backup", NULL);
+        row(&y, 27, ST_ROW, A_IMPORT, 0, "Import from WifiManager", NULL);
+        row(&y, 27, ST_ROW, A_GO, S_DNS, "Change DNS for all networks", NULL);
         add(8, 198, 304, 34, ST_PLAIN, A_GO, S_HOME, "Back", NULL);
+        break;
+    case S_ORDER:
+        y = 40;
+        for (int i = 0; i < SLOT_COUNT; i++) {
+            int n = in_slot(order[i]);
+            if (n >= 0) slot_name(&nets[n].data, a);
+            snprintf(t, sizeof t, order[i] == i ? "Connection %d" : "Was Connection %d", order[i] + 1);
+            add(8, y, 304, 44, ST_SLOT, A_GRAB, i, n >= 0 ? a : "None", t)->slot = i;
+            y += 48;
+        }
+        add(8, 198, 150, 34, ST_PLAIN, A_GO, S_TOOLS, "Cancel", NULL);
+        add(162, 198, 150, 34, ST_MAIN, A_SAVE_ORDER, 0, "Save", NULL);
         break;
     case S_BACKUPS: {
         int pages = pages_of(backup_count, 4);
@@ -386,6 +403,15 @@ static void ask_restart_first(int back) {
         A_RESTART, back);
 }
 
+static void move_held(int to) { // the others close up around it
+    if (held < 0 || to < 0 || to >= SLOT_COUNT || to == held) return;
+    int v = order[held], d = to > held ? 1 : -1;
+    for (; held != to; held += d) order[held] = order[held + d];
+    order[to] = v;
+    btn_focus = to;
+    build();
+}
+
 // ---- Actions ---------------------------------------------------------------
 
 static void act(int a, int arg) {
@@ -450,6 +476,20 @@ static void act(int a, int arg) {
         for (int i = 0; i < SLOT_COUNT; i++) if (in_slot(i) >= 0) test_slot(i, t, sizeof t);
         go(S_HOME);
         say("Test finished. The results are below.");
+        break;
+    case A_ORDER:
+        if (locked()) break;
+        for (int i = 0; i < SLOT_COUNT; i++) order[i] = i;
+        go(S_ORDER);
+        break;
+    case A_GRAB: // pick up, or put down
+        if (held < 0) { held = arg; memcpy(order_before, order, sizeof order); }
+        else held = -1;
+        app_dirty = true;
+        break;
+    case A_SAVE_ORDER:
+        if (order[0] == 0 && order[1] == 1) { go(S_TOOLS); break; }
+        finish(store_reorder(order), "Order changed", true);
         break;
     case A_SHOW: show_pass = !show_pass; build(); break;
     case A_COPY: finish(store_add_sd(&nets[cur].data), "Copied to the SD card.", false); break;
@@ -547,11 +587,17 @@ static void act(int a, int arg) {
 // ---- Input -----------------------------------------------------------------
 
 static void go_back(void) {
+    if (held >= 0) { // put it back where it was
+        memcpy(order, order_before, sizeof order);
+        held = -1;
+        build();
+        return;
+    }
     switch (screen) {
     case S_HOME: break;
     case S_BASIC: case S_IP: case S_PROXY: act(A_GO, S_EDIT); break;
     case S_EDIT: act(A_LEAVE_EDIT, 0); break;
-    case S_BACKUPS: case S_DNS: act(A_GO, S_TOOLS); break;
+    case S_BACKUPS: case S_DNS: case S_ORDER: act(A_GO, S_TOOLS); break;
     case S_NET: act(A_GO, home_of(cur)); break;
     case S_ASK: act(A_GO, back_screen); break;
     case S_MSG: act(A_GO, next_screen); break;
@@ -567,6 +613,11 @@ void app_keys(uint32_t k) {
                  "Restart now", A_RESTART, S_HOME);
         return;
     }
+    if (held >= 0 && k & (K_UP | K_DOWN | K_LEFT | K_RIGHT)) {
+        move_held(held + (k & (K_DOWN | K_RIGHT) ? 1 : -1));
+        return;
+    }
+    if (k & K_X && screen == S_ORDER && btn_focus < SLOT_COUNT) { act(A_GRAB, btn_focus); return; }
     if (k & (K_DOWN | K_RIGHT)) { btn_focus = (btn_focus + 1) % btn_count; app_dirty = true; }
     if (k & (K_UP | K_LEFT)) { btn_focus = (btn_focus + btn_count - 1) % btn_count; app_dirty = true; }
     if (k & (K_L | K_R) && (screen == S_SD || screen == S_BACKUPS)) {
@@ -579,13 +630,29 @@ void app_keys(uint32_t k) {
     else if (k & K_B) go_back();
 }
 
+void app_touch_move(int x, int y) {
+    (void)x;
+    if (!dragging) return;
+    int to = 0;
+    for (int i = 1; i < SLOT_COUNT; i++) if (y >= btns[i].y) to = i;
+    move_held(to);
+}
+void app_touch_up(void) {
+    if (!dragging) return;
+    dragging = false;
+    held = -1;
+    app_dirty = true;
+}
+
 void app_touch(int x, int y) {
+    held = -1; // the stylus takes over from the buttons
     for (int i = 0; i < btn_count; i++) {
         button b = btns[i];
         if (x < b.x || x >= b.x + b.w || y < b.y - 2 || y >= b.y + b.h + 2) continue;
         btn_focus = i;
         app_dirty = true;
         act(b.act, b.arg);
+        dragging = held >= 0;
         return;
     }
 }
@@ -703,7 +770,8 @@ static void draw_top(void) {
         int on = active >= 0 ? in_slot(active) : -1;
         if (on >= 0) {
             slot_name(&nets[on].data, n);
-            snprintf(a, sizeof a, "Online through Connection %d: %s", active + 1, n);
+            if (store_dirty[active]) snprintf(a, sizeof a, "Online. Your changes apply after a restart.");
+            else snprintf(a, sizeof a, "Online through Connection %d: %s", active + 1, n);
         } else snprintf(a, sizeof a, "Not connected right now");
         y = gfx_para(&top, &font_small, 24, y + 34, 352, on >= 0 ? C_GREEN : C_PALE, a);
         if (screen == S_HOME)
@@ -711,7 +779,7 @@ static void draw_top(void) {
                      store_locked ? store_locked : "These are the same three connections, in the same order, as in System Settings. "
                                                    "The 3DS picks one that is in range by itself.");
         gfx_text(&top, &font_small, 24, 212, 250, C_SOFT, "START: exit");
-        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.3.0");
+        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.4.0");
     }
     if (*toast) {
         gfx_rect(&top, 0, 176, 400, 30, C_BLUE);
@@ -728,11 +796,14 @@ static void draw_button(const button *b, bool focus) {
     gfx_round(&bottom, b->x, b->y, b->w, b->h, 6, line);
     gfx_round(&bottom, b->x + t, b->y + t, b->w - 2 * t, b->h - 2 * t, 6 - t, fill);
     if (b->style == ST_SLOT) {
-        bool used = b->act != A_EMPTY, tall = b->h >= 40;
-        uint16_t c = !tall || !used || store_dirty[b->slot] ? C_GREY : b->slot == active || tested[b->slot] == WORKS ? C_DKGREEN
+        bool sorting = b->act == A_GRAB, tall = b->h >= 40;
+        bool used = sorting ? in_slot(order[b->slot]) >= 0 : b->act != A_EMPTY;
+        uint16_t c = sorting || !tall || !used || store_dirty[b->slot] ? C_GREY : b->slot == active || tested[b->slot] == WORKS ? C_DKGREEN
                    : tested[b->slot] == FAILS ? C_RED : C_GREY;
         char num[2] = {'1' + b->slot, 0};
         int cy = b->y + b->h / 2;
+        if (sorting && held == b->slot) gfx_round(&bottom, b->x + 2, b->y + 2, b->w - 4, b->h - 4, 4, C_SOFT);
+        if (sorting) for (int i = 0; i < 3; i++) gfx_rect(&bottom, b->x + b->w - 26, cy - 5 + i * 4, 14, 2, C_GREY); // handle
         gfx_round(&bottom, b->x + 10, cy - 12, 24, 24, 12, used ? C_NAVY : C_LINE);
         gfx_text(&bottom, &font_small, b->x + 22 - gfx_width(&font_small, num) / 2, cy - 9, 20, C_WHITE, num);
         if (tall) {
@@ -777,6 +848,9 @@ void app_draw(void) {
         gfx_text(&bottom, &font_big, 12, y, 296, C_INK, h);
         gfx_para(&bottom, &font_small, 12, y + font_big.line + (4), 296, C_GREY, t);
     }
+    if (screen == S_ORDER)
+        gfx_text(&bottom, &font_small, 12, 12, 296, C_GREY,
+                 held >= 0 && !dragging ? "Move it with the D-pad. A: put down" : "Drag to change the order, or press X");
     for (int i = 0; i < btn_count; i++) draw_button(&btns[i], i == btn_focus);
     app_dirty = false;
 }

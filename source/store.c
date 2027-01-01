@@ -252,6 +252,25 @@ const char *store_delete(int i) {
     store_reload();
     return e;
 }
+const char *store_reorder(const int order[SLOT_COUNT]) {
+    static wifi_slot chk;
+    if (store_locked) return store_locked;
+    const char *e = store_backup(true); // always, because every place is rewritten
+    if (e) return e;
+    bool ok = true;
+    for (int i = 0; ok && i < SLOT_COUNT; i++)
+        ok = pl_slot_write(i, &raw[order[i]]) && pl_slot_read(i, &chk) && !memcmp(&chk, &raw[order[i]], sizeof chk);
+    if (!ok || !pl_commit()) {
+        for (int i = 0; i < SLOT_COUNT; i++) pl_slot_write(i, &raw[i]);
+        return "The 3DS refused the change. The order is as before.";
+    }
+    static wifi_slot old[SLOT_COUNT];
+    memcpy(old, raw, sizeof old);
+    for (int i = 0; i < SLOT_COUNT; i++)
+        if (order[i] != i) { raw[i] = old[order[i]]; store_changed = store_dirty[i] = true; }
+    store_reload();
+    return NULL;
+}
 const char *store_dns_all(bool automatic, const uint8_t d1[4], const uint8_t d2[4]) {
     if (store_locked) return store_locked;
     for (int s = 0; s < SLOT_COUNT; s++) {
