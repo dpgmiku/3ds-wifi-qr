@@ -1,8 +1,8 @@
-# WiFi QR 0.2.0
+# WiFi QR 0.2.1
 
 Manages Wi-Fi networks on a homebrewed 3DS. Scan the QR code Android shows under "Share", or type a network in.
 
-**Status: not yet run on a console.** See "What is tested".
+**Status:** 0.2.0 runs on a real 3DS, but did not read QR codes. 0.2.1 changes the scanner and needs to be tried on a console.
 
 ## Build
 
@@ -15,6 +15,13 @@ Copy `wifi-qr.3dsx` to `/3ds/` on the SD card and start it from the Homebrew Lau
 **CIA:** the Actions run also builds `wifi-qr.cia`, which puts the app on the HOME Menu. Install it with FBI. To package it
 yourself, run `tools/make_cia.sh` after `make`, with `makerom` and `bannertool` on the PATH. Both versions share the same
 files on the SD card, so use whichever you like. Title ID: `000400000F9C4E00`.
+
+## Scanning
+
+Hold the 3DS about 25 cm from the phone and move slowly until the code looks sharp. Very close is blurry, because the
+camera cannot focus there. Dark-mode codes (white on black) and the dotted style of
+Samsung phones, with round corners and a logo, work too. If a code is not read, press SELECT to save what the
+camera sees as `/3ds/wifi-qr/camera.bmp`. A readable code in that photo contains the password.
 
 ## Before the first run
 
@@ -50,8 +57,9 @@ a missing SD card folder, damaged backups and 20,000 random inputs:
 
     pip install qrcode pillow
     python3 tools/make_test_qr.py "WIFI:S:CafeGuest;T:WPA;P:flatwhite42;;" qr.bin
+    python3 tools/make_camera_views.py views
     gcc -fsanitize=address,undefined -D_GNU_SOURCE -Isource -Isource/quirc tests/host.c \
-        source/app.c source/gfx.c source/font.c source/net.c source/store.c source/quirc/*.c -lm -o host && ./host qr.bin
+        source/app.c source/scan.c source/gfx.c source/font.c source/net.c source/store.c source/quirc/*.c -lm -o host && ./host qr.bin views/*
 
 `source/platform_3ds.c` (camera, keyboard, settings, connection test, restart) only runs on a console and is compile-checked.
 
