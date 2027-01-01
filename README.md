@@ -77,6 +77,11 @@ a missing SD card folder, damaged backups and 20,000 random inputs:
 
 `source/platform_3ds.c` (camera, keyboard, settings, connection test, restart) only runs on a console and is compile-checked.
 
+## License
+
+[MIT](LICENSE). The bundled parts keep their own licenses: quirc (ISC, `source/quirc/LICENSE`) and the Inter font
+(SIL Open Font License, `source/FONT-LICENSE.txt`).
+
 ## Credits
 
 Written from scratch. Format facts from LiquidFenrir's WifiManager and 3dbrew. Bundled: quirc (ISC) and a bitmap of
