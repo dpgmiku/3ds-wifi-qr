@@ -14,6 +14,7 @@
 #define BAK BASE "/backups"
 #define TEMPLATE BASE "/template.bin"
 #define ASIDE BASE "/aside.bin"
+#define INTENT BASE "/intent.bin"
 #define KEEP_AUTO 5
 
 entry nets[MAX_NETS];
@@ -102,6 +103,45 @@ bool store_only_active(void) {
     return false;
 }
 
+// ---- Did the 3DS keep our changes? ------------------------------------------
+
+static struct {
+    char magic[4];
+    uint32_t pad;
+    wifi_slot meant[SLOT_COUNT];   // what we last wrote
+    wifi_slot old[2][SLOT_COUNT];  // what the 3DS may still have had in memory
+} intent;
+static wifi_slot at_start[SLOT_COUNT];
+static bool intent_known;
+
+// The same network? Ignores what the 3DS updates by itself, such as the channel.
+static bool same_net(const wifi_slot *a, const wifi_slot *b) {
+    if (!slot_used(a) || !slot_used(b)) return slot_used(a) == slot_used(b);
+    const slot_net *x = slot_active(a), *y = slot_active(b);
+    return x->ssid_len == y->ssid_len && x->enc == y->enc && !memcmp(x->ssid, y->ssid, x->ssid_len) &&
+           !memcmp(x->pass, y->pass, sizeof x->pass);
+}
+static void intent_save(void) {
+    if (memcmp(intent.old[0], at_start, sizeof at_start)) { // first change since the app was opened
+        memcpy(intent.old[1], intent_known ? intent.old[0] : at_start, sizeof at_start);
+        memcpy(intent.old[0], at_start, sizeof at_start);
+    }
+    memcpy(intent.meant, raw, sizeof raw);
+    memcpy(intent.magic, "WQI1", 4);
+    remove(INTENT);
+    intent_known = write_new(INTENT, &intent, sizeof intent, NULL, 0);
+}
+static bool undone(int i) {
+    return intent_known && !same_net(&raw[i], &intent.meant[i]) &&
+           (same_net(&raw[i], &intent.old[0][i]) || same_net(&raw[i], &intent.old[1][i]));
+}
+int store_undone(char meant[33], char found[33]) {
+    for (int i = 0; i < SLOT_COUNT; i++)
+        if (undone(i)) { slot_name(&intent.meant[i], meant); slot_name(&raw[i], found); return i; }
+    return -1;
+}
+void store_forget(void) { remove(INTENT); intent_known = false; }
+
 // ---- Loading ---------------------------------------------------------------
 
 static int by_name(const void *a, const void *b) {
@@ -148,6 +188,9 @@ void store_init(void) {
             memset(&raw[i], 0, sizeof raw[i]);
             store_locked = "The 3DS would not let this app read its network settings, so nothing can be changed.";
         }
+    memcpy(at_start, raw, sizeof raw);
+    intent_known = read_exact(INTENT, &intent, sizeof intent) && !memcmp(intent.magic, "WQI1", 4);
+    if (!intent_known) memset(&intent, 0, sizeof intent);
     if (!read_exact(ASIDE, &aside, sizeof aside) || memcmp(aside.magic, "WQA1", 4)) memset(&aside, 0, sizeof aside);
     for (int i = 0; i < SLOT_COUNT; i++) aside.file[i][39] = 0;
     store_reload();
@@ -204,6 +247,7 @@ static const char *slot_put(int i, const wifi_slot *in) {
     }
     raw[i] = s;
     store_changed = store_dirty[i] = true;
+    intent_save();
     return NULL;
 }
 
@@ -292,8 +336,32 @@ static const char *put_all(const wifi_slot in[SLOT_COUNT]) {
     }
     for (int i = 0; i < SLOT_COUNT; i++)
         if (memcmp(&raw[i], &in[i], sizeof raw[i])) { raw[i] = in[i]; store_changed = store_dirty[i] = true; }
+    intent_save();
     return NULL;
 }
+
+const char *store_before_restart(void) {
+    static wifi_slot now;
+    bool empty[SLOT_COUNT];
+    if (!store_changed) return NULL;
+    for (int i = 0; i < SLOT_COUNT; i++) empty[i] = store_dirty[i] && !slot_used(&raw[i]);
+    pl_quiet_network(empty);
+    bool ok = true;
+    for (int i = 0; i < SLOT_COUNT; i++)
+        if (store_dirty[i] || !pl_slot_read(i, &now) || !same_net(&now, &raw[i])) ok = pl_slot_write(i, &raw[i]) && ok;
+    return pl_commit() && ok ? NULL : "The 3DS could not save the change. Please try again.";
+}
+
+const char *store_repair(void) {
+    static wifi_slot in[SLOT_COUNT];
+    const char *e = store_backup(true);
+    if (e) return e;
+    for (int i = 0; i < SLOT_COUNT; i++) in[i] = undone(i) ? intent.meant[i] : raw[i];
+    e = put_all(in);
+    store_reload();
+    return e;
+}
+
 
 const char *store_reorder(const int order[SLOT_COUNT]) {
     static wifi_slot in[SLOT_COUNT];

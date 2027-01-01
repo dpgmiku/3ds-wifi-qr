@@ -37,7 +37,14 @@ bool pl_connect(int s, char *m, size_t cap) {
     return s != bad_slot;
 }
 void pl_disconnect(void) { live = -1; }
-bool pl_restart(void) { restarts++; return true; }
+// The network service keeps its own copy from startup. While connected, it
+// saves the connection in use when the console goes down.
+static wifi_slot service[3];
+static void power_cycle(void) {
+    if (live >= 0) nand[live] = service[live];
+    memcpy(service, nand, sizeof nand);
+}
+bool pl_restart(void) { restarts++; power_cycle(); return true; }
 void pl_present(void) {}
 
 static void shot(const char *name) {
@@ -93,9 +100,38 @@ static void rate(int n, char **f) {
     assert(ok * 10 >= n * 9 && dark_ok * 10 >= dark * 9);
 }
 
+void pl_quiet_network(const bool empty[3]) { live = -1; for (int i = 0; i < 3; i++) if (empty[i]) memset(&service[i], 0, 0xC00); }
+
+static void write_back(void) {
+    fresh(); nand[0] = mk("Home", "secret123"); nand[1] = mk("Cafe", "cafepass1"); memcpy(service, nand, sizeof nand);
+    boot(); live = 0; app_tick();
+    app_touch(290, btns[1].y + 20); app_touch_move(160, btns[2].y + 20); app_touch_up(); tap("Save");
+    tap("Restart");
+    printf("after restart: [%s] [%s] [%s]\n", nand[0].net.ssid, nand[1].net.ssid, nand[2].net.ssid);
+    fflush(stdout);
+#define GOOD (!strcmp(nand[0].net.ssid, "Cafe") && !slot_used(&nand[1]) && !strcmp(nand[2].net.ssid, "Home"))
+    assert(GOOD);
+    boot(); assert(has("Scan")); // nothing to repair
+
+    // switched off by hand instead: the 3DS undoes it, and the app notices
+    fresh(); nand[0] = mk("Home", "secret123"); nand[1] = mk("Cafe", "cafepass1"); memcpy(service, nand, sizeof nand);
+    boot(); live = 0; app_tick();
+    app_touch(290, btns[1].y + 20); app_touch_move(160, btns[2].y + 20); app_touch_up(); tap("Save"); tap("Later");
+    power_cycle(); assert(!GOOD);
+    boot(); assert(has("Repair")); shot("repair"); tap("Repair"); tap("Restart"); assert(GOOD);
+    boot(); assert(has("Scan"));
+
+    // the 3DS updating a channel is not an undone change, and "Keep" stops asking
+    nand[2].channel = 6; nand[2].crc = slot_crc(&nand[2]); boot(); assert(has("Scan"));
+    tap("SD card"); tap("OK"); live = 2; power_cycle(); boot(); app_touch(160, btns[1].y + 20); tap("Move to SD"); tap("Later");
+    nand[0] = mk("Cafe", "cafepass1"); boot(); assert(has("Repair")); tap("Keep"); boot(); assert(has("Scan"));
+    live = -1; restarts = writes = 0;
+}
+
 int main(int argc, char **argv) {
     const char *qr = argc > 1 ? argv[1] : NULL; // 400x240 RGB565, WIFI:S:CafeGuest;T:WPA;P:flatwhite42;;
     mkdir("shots", 0777);
+    write_back();
 
     fresh(); boot(); // nothing saved: refuses to write
     assert(store_locked); tap("Scan"); assert(has("OK")); shot("locked"); assert(!writes);
@@ -193,7 +229,7 @@ int main(int argc, char **argv) {
     assert(!store_only(1)); wifi_slot nw = mk("Newcomer", "newcomer1"); assert(!store_add_slot(&nw, 0));
     assert(!store_use_all(&l) && l == 1 && in_slot("Newcomer") == 0 && net_count == total + 1);
     assert(!store_delete(store_find("Newcomer", 8))); int h = store_find(o[0].net.ssid, strlen(o[0].net.ssid)); assert(!store_use(h, -1));
-    memcpy(nand, o, sizeof o); boot(); live = -1; app_tick(); assert(net_count == total); }
+    memcpy(nand, o, sizeof o); store_forget(); boot(); live = -1; app_tick(); assert(net_count == total); }
 
     // failures never lose a network or change the console
     wifi_slot before[3]; memcpy(before, nand, sizeof before);

@@ -85,6 +85,34 @@ static bool ac_held; // closing the session would also end a connection made wit
 
 void pl_disconnect(void) { if (ac_held) ac_close(0x8); }
 
+static Result ac_setting(u16 command, int slot) { // ac:i; slot -1 = command without a parameter
+    u32 *cmd = getThreadCommandBuffer();
+    cmd[0] = IPC_MakeHeader(command, slot >= 0, 0);
+    cmd[1] = slot;
+    Result r = svcSendSyncRequest(*acGetSessionHandle());
+    return R_SUCCEEDED(r) ? (Result)cmd[1] : r;
+}
+
+void pl_quiet_network(const bool empty[3]) {
+    u32 status = 0;
+    Result removed[3] = {0}, flushed = 0;
+    if (!ac_held && R_FAILED(acInit())) return;
+    ac_held = true;
+    ac_close(0x8);
+    ACU_GetStatus(&status);
+    if (status != 1) { ac_close(0x19); wait_mask(0, 30); }
+    svcSleepThread(500000000LL); // let it finish saving
+    bool any = false;
+    for (int i = 0; i < 3; i++) if (empty[i]) { removed[i] = ac_setting(0x403, i); any = true; } // RemoveNetworkSetting
+    if (any) flushed = ac_setting(0x404, -1); // FlushNetworkSetting
+    FILE *f = fopen(SD_ROOT "/wifi-qr/connection-test.txt", "a");
+    if (f) {
+        fprintf(f, "before restart: status %lu, remove %08lX %08lX %08lX, flush %08lX\n", (unsigned long)status,
+                (unsigned long)removed[0], (unsigned long)removed[1], (unsigned long)removed[2], (unsigned long)flushed);
+        fclose(f);
+    }
+}
+
 bool pl_connect(int slot, char *msg, size_t cap) {
     static acuConfig conf;
     const int want = 1 << slot;

@@ -24,5 +24,9 @@ int pl_active_slot(void);
 // while trying; fills msg with a sentence for the user.
 bool pl_connect(int slot, char *msg, size_t cap);
 void pl_disconnect(void); // end our connection and let the 3DS choose by itself
+// The 3DS's network service keeps its own copy of the connections and can save
+// the one in use over ours. Ends every connection and clears its copy of the
+// places in `empty`, so that what we write afterwards is the last word.
+void pl_quiet_network(const bool empty[3]);
 bool pl_restart(void);
 void pl_present(void); // push both screens out now
