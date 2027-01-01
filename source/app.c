@@ -1,0 +1,678 @@
+#include "app.h"
+#include "gfx.h"
+#include "platform.h"
+#include "quirc.h"
+#include "store.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define C_NAVY RGB(4, 44, 83)
+#define C_PALE RGB(230, 241, 251)
+#define C_SOFT RGB(181, 212, 244)
+#define C_BG RGB(239, 239, 239)
+#define C_INK RGB(44, 44, 44)
+#define C_GREY RGB(94, 94, 94)
+#define C_LINE RGB(179, 179, 179)
+#define C_BLUE RGB(24, 95, 165)
+#define C_RED RGB(163, 45, 45)
+#define C_WHITE RGB(255, 255, 255)
+#define C_GREEN RGB(151, 196, 89)
+
+enum { ST_ROW, ST_MAIN, ST_PLAIN, ST_DANGER };
+enum { S_HOME, S_SCAN, S_FOUND, S_KNOWN, S_SWAP, S_NET, S_EDIT, S_BASIC, S_IP, S_PROXY, S_TOOLS,
+       S_BACKUPS, S_DNS, S_ASK, S_DONE, S_MSG };
+enum { A_GO, A_SCAN, A_TYPE, A_NET, A_PAGE, A_SAVE_NEW, A_NEW_SD, A_EVICT, A_USE, A_PARK, A_TEST, A_SHOW, A_COPY,
+       A_EDIT, A_SAVE_EDIT, A_KNOWN_UPDATE, A_KNOWN_NEW, A_F_NAME, A_F_PASS, A_F_SEC, A_F_DHCP, A_F_ADDR, A_F_ADNS,
+       A_F_PROXY, A_F_HOST, A_F_PORT, A_F_AUTH, A_F_PUSER, A_F_PPASS, A_F_MTU, A_DNS_SET, A_DNS_TYPE, A_BACKUP,
+       A_RESTORE, A_IMPORT, A_ASK_DELETE, A_ASK_RESTORE, A_DELETE, A_RESTART, A_QUIT, A_LEAVE_EDIT };
+
+button btns[10];
+int btn_count, btn_focus;
+bool app_dirty = true, app_quit;
+
+static int screen, page, cur, next_screen, back_screen, evict_for; // evict_for: -1 = new network, else index
+static bool show_pass, edit_new, edit_basic;
+static char title[128], body[220], toast[120], ask_yes[32], restore_file[40];
+static int ask_act;
+static wifi_slot ed;
+static struct { char ssid[80], pass[80]; int enc; } eb; // basic fields being edited
+static wifi_creds found;
+static struct quirc *qr;
+static uint16_t cam[400 * SCR_H];
+static bool cam_ok;
+
+static void build(void);
+
+static void go(int s) {
+    screen = s;
+    btn_focus = 0;
+    if (s == S_HOME || s == S_BACKUPS) page = 0;
+    if (s == S_SCAN) { cam_ok = false; *toast = 0; }
+    build();
+}
+static void message(const char *t, const char *b, int then) {
+    snprintf(title, sizeof title, "%s", t);
+    snprintf(body, sizeof body, "%s", b);
+    next_screen = then;
+    go(S_MSG);
+}
+static void ask(const char *t, const char *b, const char *yes, int act, int back) {
+    snprintf(title, sizeof title, "%s", t);
+    snprintf(body, sizeof body, "%s", b);
+    snprintf(ask_yes, sizeof ask_yes, "%s", yes);
+    ask_act = act;
+    back_screen = back;
+    go(S_ASK);
+}
+static void say(const char *t) { snprintf(toast, sizeof toast, "%s", t); }
+
+// Shows the error, or the "saved" screen offering a restart.
+static void finish(const char *err, const char *ok_title, bool slot_changed) {
+    if (err) { message("That did not work", err, S_HOME); return; }
+    if (!slot_changed) { say(ok_title); go(S_HOME); return; }
+    snprintf(title, sizeof title, "%s", ok_title);
+    go(S_DONE);
+}
+
+// ---- Buttons ---------------------------------------------------------------
+
+static button *add(int x, int y, int w, int h, int style, int act, int arg, const char *label, const char *sub) {
+    button *b = &btns[btn_count++];
+    *b = (button){.x = x, .y = y, .w = w, .h = h, .style = style, .act = act, .arg = arg};
+    snprintf(b->label, sizeof b->label, "%s", label);
+    snprintf(b->sub, sizeof b->sub, "%s", sub ? sub : "");
+    return b;
+}
+static void row(int *y, int h, int style, int act, int arg, const char *label, const char *sub) {
+    add(8, *y, 304, h, style, act, arg, label, sub);
+    *y += h + 4;
+}
+static void ip_str(const uint8_t *ip, char out[24]) { snprintf(out, 24, "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]); }
+static const char *onoff(bool b) { return b ? "On" : "Off"; }
+
+static int pages_of(int n, int per) { return n ? (n + per - 1) / per : 1; }
+
+static void build(void) {
+    char a[40], t[72];
+    int y = 8;
+    btn_count = 0;
+    switch (screen) {
+    case S_HOME: {
+        int pages = pages_of(net_count, 4);
+        if (page >= pages) page = pages - 1;
+        row(&y, 40, ST_MAIN, A_SCAN, 0, "Scan QR code", NULL);
+        for (int i = page * 4; i < net_count && i < page * 4 + 4; i++) {
+            slot_name(&nets[i].data, a);
+            row(&y, 32, ST_ROW, A_NET, i, a, nets[i].slot >= 0 ? "Ready" : "SD card");
+        }
+        if (pages > 1) {
+            snprintf(t, sizeof t, "More (%d/%d)", page + 1, pages);
+            add(8, 200, 98, 32, ST_PLAIN, A_PAGE, 0, t, NULL);
+            add(111, 200, 98, 32, ST_PLAIN, A_TYPE, 0, "Type it in", NULL);
+            add(214, 200, 98, 32, ST_PLAIN, A_GO, S_TOOLS, "Tools", NULL);
+        } else {
+            add(8, 200, 150, 32, ST_PLAIN, A_TYPE, 0, "Type it in", NULL);
+            add(162, 200, 150, 32, ST_PLAIN, A_GO, S_TOOLS, "Tools", NULL);
+        }
+        break;
+    }
+    case S_SCAN:
+        add(8, 160, 304, 34, ST_ROW, A_TYPE, 0, "Type it in instead", NULL);
+        add(8, 198, 304, 34, ST_PLAIN, A_GO, S_HOME, "Back", NULL);
+        break;
+    case S_FOUND:
+        y = 84;
+        if (store_free_slot() >= 0) row(&y, 46, ST_MAIN, A_SAVE_NEW, 0, "Save network", NULL);
+        else {
+            row(&y, 46, ST_MAIN, A_SAVE_NEW, 0, "Use on this 3DS", NULL);
+            row(&y, 34, ST_ROW, A_NEW_SD, 0, "Keep on SD card for later", NULL);
+        }
+        add(8, 198, 304, 34, ST_PLAIN, A_SCAN, 0, "Scan again", NULL);
+        break;
+    case S_KNOWN:
+        y = 84;
+        row(&y, 46, ST_MAIN, A_KNOWN_UPDATE, 0, "Update password", NULL);
+        row(&y, 34, ST_ROW, A_KNOWN_NEW, 0, "Add as a separate network", NULL);
+        add(8, 198, 304, 34, ST_PLAIN, A_GO, S_HOME, "Cancel", NULL);
+        break;
+    case S_SWAP:
+        y = 80;
+        for (int i = 0; i < net_count; i++)
+            if (nets[i].slot >= 0) {
+                slot_name(&nets[i].data, a);
+                row(&y, 34, ST_ROW, A_EVICT, nets[i].slot, a, NULL);
+            }
+        add(8, 198, 304, 34, ST_PLAIN, A_GO, S_HOME, "Cancel", NULL);
+        break;
+    case S_NET: {
+        bool rdy = nets[cur].slot >= 0;
+        row(&y, 36, ST_MAIN, rdy ? A_TEST : A_USE, 0, rdy ? "Test connection" : "Use on this 3DS", NULL);
+        row(&y, 30, ST_ROW, A_EDIT, 0, "Edit", NULL);
+        row(&y, 30, ST_ROW, A_SHOW, 0, show_pass ? "Hide password" : "Show password", NULL);
+        row(&y, 30, ST_ROW, A_COPY, 0, "Make a copy on SD card", NULL);
+        if (rdy) row(&y, 30, ST_ROW, A_PARK, 0, "Move to SD card", NULL);
+        add(8, 198, 150, 34, ST_PLAIN, A_GO, S_HOME, "Back", NULL);
+        add(162, 198, 150, 34, ST_DANGER, A_ASK_DELETE, 0, "Delete", NULL);
+        break;
+    }
+    case S_EDIT:
+        row(&y, 42, ST_ROW, A_GO, S_BASIC, "Name and password", enc_name(eb.enc));
+        row(&y, 42, ST_ROW, A_GO, S_IP, "IP address and DNS", ed.dhcp && ed.auto_dns ? "Automatic" : "Custom");
+        row(&y, 42, ST_ROW, A_GO, S_PROXY, "Proxy and MTU", ed.proxy_enable ? "Proxy on" : "Proxy off");
+        add(8, 198, 150, 34, ST_PLAIN, A_LEAVE_EDIT, 0, "Cancel", NULL);
+        add(162, 198, 150, 34, ST_MAIN, A_SAVE_EDIT, 0, "Save", NULL);
+        break;
+    case S_BASIC:
+        row(&y, 38, ST_ROW, A_F_NAME, 0, "Name", eb.ssid[0] ? eb.ssid : "Not set");
+        if (eb.enc) row(&y, 38, ST_ROW, A_F_PASS, 0, "Password", eb.pass[0] ? "Change" : "Not set");
+        row(&y, 38, ST_ROW, A_F_SEC, 0, "Security", enc_name(eb.enc));
+        add(8, 198, 304, 34, ST_MAIN, A_GO, S_EDIT, "Done", NULL);
+        break;
+    case S_IP: {
+        static const char *names[] = {"IP address", "Gateway", "Subnet mask", "DNS 1", "DNS 2"};
+        row(&y, 26, ST_ROW, A_F_DHCP, 0, "Automatic IP address", onoff(ed.dhcp));
+        for (int i = 0; i < 3 && !ed.dhcp; i++) {
+            ip_str(ed.ip + 4 * i, a);
+            row(&y, 26, ST_ROW, A_F_ADDR, i, names[i], a);
+        }
+        if (ed.dhcp) row(&y, 26, ST_ROW, A_F_ADNS, 0, "Automatic DNS", onoff(ed.auto_dns));
+        for (int i = 3; i < 5 && !ed.auto_dns; i++) {
+            ip_str(ed.ip + 4 * i, a);
+            row(&y, 26, ST_ROW, A_F_ADDR, i, names[i], a);
+        }
+        add(8, 200, 304, 32, ST_MAIN, A_GO, S_EDIT, "Done", NULL);
+        break;
+    }
+    case S_PROXY:
+        row(&y, 23, ST_ROW, A_F_PROXY, 0, "Use a proxy", onoff(ed.proxy_enable));
+        if (ed.proxy_enable) {
+            snprintf(a, sizeof a, "%.22s", ed.proxy_url);
+            row(&y, 23, ST_ROW, A_F_HOST, 0, "Server", a[0] ? a : "Not set");
+            snprintf(a, sizeof a, "%u", ed.proxy_port);
+            row(&y, 23, ST_ROW, A_F_PORT, 0, "Port", a);
+            row(&y, 23, ST_ROW, A_F_AUTH, 0, "Needs a login", onoff(ed.proxy_auth));
+            if (ed.proxy_auth) {
+                snprintf(a, sizeof a, "%.22s", ed.proxy_user);
+                row(&y, 23, ST_ROW, A_F_PUSER, 0, "User name", a[0] ? a : "Not set");
+                row(&y, 23, ST_ROW, A_F_PPASS, 0, "Password", ed.proxy_pass[0] ? "Change" : "Not set");
+            }
+        }
+        snprintf(a, sizeof a, "%u", ed.mtu);
+        row(&y, 23, ST_ROW, A_F_MTU, 0, "MTU", a);
+        add(8, 202, 304, 30, ST_MAIN, A_GO, S_EDIT, "Done", NULL);
+        break;
+    case S_TOOLS:
+        row(&y, 34, ST_ROW, A_BACKUP, 0, "Back up all networks", NULL);
+        row(&y, 34, ST_ROW, A_GO, S_BACKUPS, "Restore a backup", NULL);
+        row(&y, 34, ST_ROW, A_IMPORT, 0, "Import from WifiManager", NULL);
+        row(&y, 34, ST_ROW, A_GO, S_DNS, "Change DNS for all networks", NULL);
+        add(8, 198, 304, 34, ST_PLAIN, A_GO, S_HOME, "Back", NULL);
+        break;
+    case S_BACKUPS: {
+        int pages = pages_of(backup_count, 4);
+        if (page >= pages) page = pages - 1;
+        for (int i = page * 4; i < backup_count && i < page * 4 + 4; i++) {
+            const char *d = strchr(backups[i], '-') + 1;
+            snprintf(t, sizeof t, "%.4s-%.2s-%.2s  %.2s:%.2s", d, d + 4, d + 6, d + 9, d + 11);
+            row(&y, 34, ST_ROW, A_ASK_RESTORE, i, t, backups[i][0] == 'a' ? "Automatic" : "Made by you");
+        }
+        if (pages > 1) {
+            snprintf(t, sizeof t, "More (%d/%d)", page + 1, pages);
+            add(162, 198, 150, 34, ST_PLAIN, A_PAGE, 0, t, NULL);
+        }
+        add(8, 198, pages > 1 ? 150 : 304, 34, ST_PLAIN, A_GO, S_TOOLS, "Back", NULL);
+        break;
+    }
+    case S_DNS:
+        row(&y, 34, ST_ROW, A_DNS_SET, 0, "Automatic", NULL);
+        row(&y, 34, ST_ROW, A_DNS_SET, 1, "Cloudflare", "1.1.1.1");
+        row(&y, 34, ST_ROW, A_DNS_SET, 2, "Google", "8.8.8.8");
+        row(&y, 34, ST_ROW, A_DNS_TYPE, 0, "Type an address", NULL);
+        add(8, 198, 304, 34, ST_PLAIN, A_GO, S_TOOLS, "Back", NULL);
+        break;
+    case S_ASK:
+        add(8, 198, 150, 34, ST_PLAIN, A_GO, back_screen, "Cancel", NULL);
+        add(162, 198, 150, 34, ask_act == A_DELETE ? ST_DANGER : ST_MAIN, ask_act, 0, ask_yes, NULL);
+        break;
+    case S_DONE:
+        y = 146;
+        row(&y, 46, ST_MAIN, A_RESTART, 0, "Restart now", NULL);
+        add(8, 198, 304, 34, ST_PLAIN, A_GO, S_HOME, "Later", NULL);
+        break;
+    case S_MSG:
+        add(8, 186, 304, 46, ST_MAIN, A_GO, next_screen, "OK", NULL);
+        break;
+    }
+    if (btn_focus >= btn_count) btn_focus = btn_count - 1;
+    app_dirty = true;
+}
+
+// ---- Editing helpers -------------------------------------------------------
+
+static void edit_load(const wifi_slot *s) {
+    char n[33], p[65];
+    ed = *s;
+    edit_basic = false;
+    slot_name(s, n); slot_pass(s, p);
+    strcpy(eb.ssid, n); strcpy(eb.pass, p);
+    eb.enc = slot_active(s)->enc;
+}
+
+static bool basic_allowed(void) {
+    if (edit_new) return true;
+    const char *why = !slot_manual(&ed) ? "This network was set up with WPS. Its name and password cannot be edited here."
+                    : eb.enc >= 1 && eb.enc < ENC_WPA ? "WEP networks can be used and moved, but their password cannot be edited here."
+                    : NULL;
+    if (why) message("Not editable", why, S_EDIT);
+    return !why;
+}
+
+static const char *edit_check(void) {
+    size_t n = strlen(eb.ssid), p = strlen(eb.pass);
+    static const uint8_t none[4];
+    if (edit_new || edit_basic) {
+        if (!n || n > 32) return "The network name must be 1 to 32 characters. Accented letters count double.";
+        if (eb.enc >= ENC_WPA && (p < 8 || p > 63)) return "The password must be 8 to 63 characters.";
+    }
+    if (!ed.dhcp && (!memcmp(ed.ip, none, 4) || !memcmp(ed.gateway, none, 4) || !memcmp(ed.mask, none, 4)))
+        return "Enter the IP address, gateway and subnet mask, or turn automatic back on.";
+    if (!ed.auto_dns && !memcmp(ed.dns1, none, 4)) return "Enter at least DNS 1, or turn automatic back on.";
+    if (ed.proxy_enable && !ed.proxy_url[0]) return "Enter the proxy server, or turn the proxy off.";
+    return NULL;
+}
+
+static bool parse_ip(const char *t, uint8_t out[4]) {
+    unsigned v[4];
+    char extra;
+    if (sscanf(t, "%3u.%3u.%3u.%3u%c", &v[0], &v[1], &v[2], &v[3], &extra) != 4) return false;
+    for (int i = 0; i < 4; i++) if (v[i] > 255) return false;
+    for (int i = 0; i < 4; i++) out[i] = v[i];
+    return true;
+}
+static bool ask_ip(const char *hint, uint8_t ip[4]) {
+    char b[24] = "";
+    static const uint8_t none[4];
+    if (memcmp(ip, none, 4)) ip_str(ip, b);
+    if (!pl_keyboard(KB_IP, hint, b, 16)) return false;
+    if (parse_ip(b, ip)) return true;
+    message("Not a valid address", "An address looks like 192.168.1.20.", screen);
+    return false;
+}
+static void ask_text(const char *hint, char *field, size_t cap) { // field keeps a trailing NUL
+    char b[80];
+    snprintf(b, sizeof b, "%.*s", (int)cap - 1, field);
+    if (!pl_keyboard(KB_TEXT, hint, b, cap)) return;
+    memset(field, 0, cap);
+    memcpy(field, b, strlen(b));
+}
+static bool ask_num(const char *hint, uint16_t *v, int lo, int hi) {
+    char b[8];
+    snprintf(b, sizeof b, "%u", *v);
+    if (!pl_keyboard(KB_NUMBER, hint, b, 6)) return false;
+    int n = atoi(b);
+    if (n >= lo && n <= hi) { *v = n; return true; }
+    char m[80];
+    snprintf(m, sizeof m, "Enter a number from %d to %d.", lo, hi);
+    message("Out of range", m, screen);
+    return false;
+}
+
+static bool locked(void) {
+    if (!store_locked) return false;
+    message("Not possible yet", store_locked, S_HOME);
+    return true;
+}
+
+static void save_new(void) { // saves `ed` as a new network
+    int slot = store_free_slot();
+    if (slot < 0) { evict_for = -1; go(S_SWAP); return; }
+    finish(store_add_slot(&ed, slot), "Network saved", true);
+}
+
+// ---- Actions ---------------------------------------------------------------
+
+static void act(int a, int arg) {
+    const char *e;
+    char t[120], n[33];
+    *toast = 0;
+    switch (a) {
+    case A_GO:
+        if (arg == S_BASIC && !basic_allowed()) break;
+        if (arg == S_BACKUPS) {
+            store_list_backups();
+            if (!backup_count) { message("No backups yet", "Use \"Back up all networks\" to make one.", S_TOOLS); break; }
+        }
+        go(arg);
+        break;
+    case A_SCAN: if (!locked()) go(S_SCAN); break;
+    case A_TYPE:
+        if (locked()) break;
+        store_new(&ed, "", 0, "", ENC_WPA2_AES);
+        memset(&eb, 0, sizeof eb);
+        eb.enc = ENC_WPA2_AES;
+        edit_new = true; edit_basic = false;
+        go(S_BASIC);
+        break;
+    case A_PAGE: {
+        int f = btn_focus, pages = pages_of(screen == S_HOME ? net_count : backup_count, 4);
+        page = (page + 1) % pages;
+        build();
+        for (int i = 0; i < btn_count; i++) if (btns[i].act == A_PAGE) f = i;
+        btn_focus = f;
+        break;
+    }
+    case A_NET: cur = arg; show_pass = false; go(S_NET); break;
+    case A_SAVE_NEW: save_new(); break;
+    case A_NEW_SD: finish(store_add_sd(&ed), "Saved on the SD card.", false); break;
+    case A_EVICT:
+        e = evict_for < 0 ? store_replace(&ed, arg) : store_use(evict_for, arg);
+        finish(e, "Network saved", true);
+        break;
+    case A_USE:
+        if (locked()) break;
+        if (store_free_slot() < 0) { evict_for = cur; go(S_SWAP); break; }
+        finish(store_use(cur, -1), "Ready to use", true);
+        break;
+    case A_PARK: if (!locked()) finish(store_park(cur), "Moved to the SD card", true); break;
+    case A_TEST: {
+        if (store_changed) {
+            ask("Restart first", "You changed a network. Restart the 3DS so it uses the new settings, then test.",
+                "Restart now", A_RESTART, S_NET);
+            break;
+        }
+        say("Connecting... this can take a minute.");
+        app_draw(); pl_present();
+        bool ok = pl_test_connection(nets[cur].slot, t, sizeof t);
+        message(ok ? "It works" : "No connection", t, S_NET);
+        break;
+    }
+    case A_SHOW: show_pass = !show_pass; build(); break;
+    case A_COPY: finish(store_add_sd(&nets[cur].data), "Copied to the SD card.", false); break;
+    case A_EDIT: if (!locked()) { edit_new = false; edit_load(&nets[cur].data); go(S_EDIT); } break;
+    case A_LEAVE_EDIT: go(edit_new ? S_HOME : S_NET); break;
+    case A_SAVE_EDIT:
+        if ((e = edit_check())) { message("Check this first", e, S_EDIT); break; }
+        if (edit_new || edit_basic) store_edit_basic(&ed, eb.ssid, strlen(eb.ssid), eb.pass, eb.enc);
+        if (edit_new) { save_new(); break; }
+        finish(store_update(cur, &ed), "Changes saved", nets[cur].slot >= 0);
+        break;
+    case A_KNOWN_UPDATE: {
+        wifi_slot s = nets[cur].data;
+        bool rdy = nets[cur].slot >= 0;
+        if (!slot_manual(&s)) s = ed; // WPS network: replace it with the scanned one
+        else store_edit_basic(&s, found.ssid, found.ssid_len, found.pass, found.sec == SEC_WPA ? ENC_WPA2_AES : ENC_OPEN);
+        finish(store_update(cur, &s), "Password updated", rdy);
+        break;
+    }
+    case A_KNOWN_NEW: go(S_FOUND); break;
+
+    case A_F_NAME: ask_text("Network name", eb.ssid, 65); edit_basic = true; build(); break;
+    case A_F_PASS: ask_text("Password", eb.pass, 65); edit_basic = true; build(); break;
+    case A_F_SEC: // only the types whose stored value is certain
+        eb.enc = eb.enc == ENC_WPA2_AES ? ENC_WPA : eb.enc == ENC_WPA ? ENC_OPEN : ENC_WPA2_AES;
+        edit_basic = true;
+        build();
+        break;
+    case A_F_DHCP:
+        ed.dhcp = !ed.dhcp;
+        if (!ed.dhcp) {
+            ed.auto_dns = 0;
+            if (!ed.mask[0]) memcpy(ed.mask, "\xFF\xFF\xFF\0", 4);
+        }
+        build();
+        break;
+    case A_F_ADNS: ed.auto_dns = !ed.auto_dns; build(); break;
+    case A_F_ADDR: if (ask_ip(btns[btn_focus].label, ed.ip + 4 * arg) || screen == S_IP) build(); break;
+    case A_F_PROXY: ed.proxy_enable = !ed.proxy_enable; build(); break;
+    case A_F_AUTH: ed.proxy_auth = !ed.proxy_auth; build(); break;
+    case A_F_HOST: ask_text("Proxy server", ed.proxy_url, sizeof ed.proxy_url); build(); break;
+    case A_F_PUSER: ask_text("User name", ed.proxy_user, sizeof ed.proxy_user); build(); break;
+    case A_F_PPASS: ask_text("Proxy password", ed.proxy_pass, sizeof ed.proxy_pass); build(); break;
+    case A_F_PORT: { uint16_t v = ed.proxy_port; ask_num("Port", &v, 1, 65535); ed.proxy_port = v; build(); break; }
+    case A_F_MTU: { uint16_t v = ed.mtu; ask_num("MTU", &v, 576, 1500); ed.mtu = v; build(); break; }
+
+    case A_DNS_SET: {
+        static const uint8_t d[3][2][4] = {{{0}}, {{1,1,1,1}, {1,0,0,1}}, {{8,8,8,8}, {8,8,4,4}}};
+        if (!locked()) finish(store_dns_all(arg == 0, d[arg][0], d[arg][1]), "DNS changed", true);
+        break;
+    }
+    case A_DNS_TYPE: {
+        uint8_t d1[4] = {0}, d2[4] = {0};
+        if (locked() || !ask_ip("DNS address", d1)) break;
+        finish(store_dns_all(false, d1, d2), "DNS changed", true);
+        break;
+    }
+    case A_BACKUP:
+        e = store_backup(false);
+        message(e ? "That did not work" : "Backup made",
+                e ? e : "It is on the SD card in /3ds/wifi-qr/backups. It contains your passwords, so keep it private.", S_TOOLS);
+        break;
+    case A_IMPORT: {
+        int c;
+        e = store_import(&c);
+        snprintf(t, sizeof t, c == 1 ? "1 network was added to the SD card list." : "%d networks were added to the SD card list.", c);
+        message(e ? "Import" : "Import finished", e ? e : t, S_HOME);
+        break;
+    }
+    case A_ASK_DELETE:
+        if (nets[cur].slot >= 0 && locked()) break;
+        slot_name(&nets[cur].data, n);
+        snprintf(t, sizeof t, "Delete %s?", n);
+        ask(t, "The 3DS will forget its name and password.", "Delete", A_DELETE, S_NET);
+        break;
+    case A_DELETE: {
+        bool rdy = nets[cur].slot >= 0;
+        finish(store_delete(cur), rdy ? "Network deleted" : "Network deleted.", rdy);
+        break;
+    }
+    case A_ASK_RESTORE:
+        if (locked()) break;
+        strcpy(restore_file, backups[arg]);
+        ask("Restore this backup?", "The three networks ready on this 3DS are replaced. Networks on the SD card stay, and missing "
+            "ones are added. Your current networks are backed up first.", "Restore", A_RESTORE, S_BACKUPS);
+        break;
+    case A_RESTORE: finish(store_restore(restore_file), "Backup restored", true); break;
+    case A_RESTART:
+        if (!pl_restart()) message("Please restart by hand", "Turn the 3DS off and on again.", S_HOME);
+        break;
+    case A_QUIT: app_quit = true; break;
+    }
+}
+
+// ---- Input -----------------------------------------------------------------
+
+static void go_back(void) {
+    switch (screen) {
+    case S_HOME: break;
+    case S_BASIC: case S_IP: case S_PROXY: act(A_GO, S_EDIT); break;
+    case S_EDIT: act(A_LEAVE_EDIT, 0); break;
+    case S_BACKUPS: case S_DNS: act(A_GO, S_TOOLS); break;
+    case S_ASK: act(A_GO, back_screen); break;
+    case S_MSG: act(A_GO, next_screen); break;
+    case S_FOUND: act(A_SCAN, 0); break;
+    default: act(A_GO, S_HOME);
+    }
+}
+
+void app_keys(uint32_t k) {
+    if (k & K_START) { // pressing it again in the question leaves without a restart
+        if (!store_changed || screen == S_ASK) app_quit = true;
+        else ask("Restart before you go?", "The 3DS uses your changes after a restart. Press START again to leave without one.",
+                 "Restart now", A_RESTART, S_HOME);
+        return;
+    }
+    if (k & (K_DOWN | K_RIGHT)) { btn_focus = (btn_focus + 1) % btn_count; app_dirty = true; }
+    if (k & (K_UP | K_LEFT)) { btn_focus = (btn_focus + btn_count - 1) % btn_count; app_dirty = true; }
+    if (k & (K_L | K_R) && (screen == S_HOME || screen == S_BACKUPS)) {
+        int pages = pages_of(screen == S_HOME ? net_count : backup_count, 4);
+        page = (page + (k & K_R ? 1 : pages - 1)) % pages;
+        build();
+    }
+    if (k & K_A) { button b = btns[btn_focus]; act(b.act, b.arg); }
+    else if (k & K_B) go_back();
+}
+
+void app_touch(int x, int y) {
+    for (int i = 0; i < btn_count; i++) {
+        button b = btns[i];
+        if (x < b.x || x >= b.x + b.w || y < b.y - 2 || y >= b.y + b.h + 2) continue;
+        btn_focus = i;
+        app_dirty = true;
+        act(b.act, b.arg);
+        return;
+    }
+}
+
+// ---- Camera ----------------------------------------------------------------
+
+bool app_wants_camera(void) { return screen == S_SCAN; }
+void app_camera_error(void) { message("Camera not available", "You can type the network in instead.", S_HOME); }
+
+void app_camera(const uint16_t *frame) {
+    static struct quirc_code code;
+    static struct quirc_data data;
+    if (screen != S_SCAN) return;
+    memcpy(cam, frame, sizeof cam);
+    cam_ok = app_dirty = true;
+    uint8_t *img = quirc_begin(qr, NULL, NULL);
+    for (int i = 0; i < 400 * SCR_H; i++) {
+        uint16_t p = frame[i];
+        img[i] = ((p >> 11) & 31) * 2 + ((p >> 5) & 63) * 2 + (p & 31) * 2;
+    }
+    quirc_end(qr);
+    for (int i = 0; i < quirc_count(qr); i++) {
+        quirc_extract(qr, i, &code);
+        if (quirc_decode(&code, &data)) continue;
+        const char *e = wifi_qr_parse((const char *)data.payload, data.payload_len, &found);
+        if (e) { say(e); continue; }
+        store_new(&ed, found.ssid, found.ssid_len, found.pass, found.sec == SEC_WPA ? ENC_WPA2_AES : ENC_OPEN);
+        *toast = 0;
+        cur = store_find(found.ssid, found.ssid_len);
+        go(cur >= 0 ? S_KNOWN : S_FOUND);
+        return;
+    }
+}
+
+// ---- Drawing ---------------------------------------------------------------
+
+static void draw_camera(void) {
+    for (int y = 0; y < SCR_H; y++)
+        for (int x = 0; x < 400; x++) top.px[x * SCR_H + SCR_H - 1 - y] = cam[y * 400 + x];
+    uint16_t c = screen == S_SCAN ? C_WHITE : C_GREEN;
+    static const int p[4][2] = {{100, 20}, {300, 20}, {100, 220}, {300, 220}};
+    for (int i = 0; i < 4; i++) {
+        int r = i & 1, b = i >> 1;
+        gfx_rect(&top, p[i][0] - (r ? 34 : 0), p[i][1] - (b ? 5 : 0), 34, 5, c);
+        gfx_rect(&top, p[i][0] - (r ? 5 : 0), p[i][1] - (b ? 34 : 0), 5, 34, c);
+    }
+}
+
+static int top_row(int y, const char *k, const char *v) {
+    gfx_text(&top, &font_small, 24, y, 110, C_SOFT, k);
+    gfx_text(&top, &font_small, 140, y, 240, C_PALE, v);
+    return y + 20;
+}
+
+static void draw_top(void) {
+    char n[33], p[65], a[48], b[24];
+    if (screen == S_SCAN || screen == S_FOUND || screen == S_KNOWN) {
+        if (cam_ok) { draw_camera(); return; }
+        gfx_fill(&top, C_NAVY);
+        gfx_text(&top, &font_small, 24, 110, 350, C_PALE, "Starting the camera...");
+        return;
+    }
+    gfx_fill(&top, C_NAVY);
+    int y = 24;
+    if (screen == S_NET || screen == S_EDIT || screen == S_BASIC || screen == S_IP || screen == S_PROXY) {
+        bool e = screen != S_NET;
+        const wifi_slot *s = e ? &ed : &nets[cur].data;
+        if (e) { snprintf(n, sizeof n, "%.32s", eb.ssid); snprintf(p, sizeof p, "%.64s", eb.pass); }
+        else { slot_name(s, n); slot_pass(s, p); }
+        int enc = e ? eb.enc : slot_active(s)->enc;
+        gfx_text(&top, &font_big, 24, y, 352, C_PALE, n[0] ? n : "New network");
+        y += 30;
+        gfx_text(&top, &font_small, 24, y, 352, C_SOFT,
+                 e ? (edit_new ? "Not saved yet" : "Editing") : nets[cur].slot >= 0 ? "Ready on this 3DS" : "Stored on the SD card");
+        y += 28;
+        y = top_row(y, "Security", enc_name(enc));
+        if (enc) y = top_row(y, "Password", !p[0] ? "Not set" : e || show_pass ? p : "••••••••");
+        if (s->dhcp) y = top_row(y, "IP address", "Automatic");
+        else { ip_str(s->ip, b); y = top_row(y, "IP address", b); }
+        if (s->auto_dns) y = top_row(y, "DNS", "Automatic");
+        else { ip_str(s->dns1, b); y = top_row(y, "DNS", b); }
+        if (s->proxy_enable) { snprintf(a, sizeof a, "%.40s:%u", s->proxy_url, s->proxy_port); y = top_row(y, "Proxy", a); }
+    } else {
+        int rdy = 0;
+        for (int i = 0; i < net_count; i++) rdy += nets[i].slot >= 0;
+        gfx_text(&top, &font_big, 24, y, 352, C_PALE, "My networks");
+        snprintf(a, sizeof a, "%d of 3 ready on this 3DS", rdy);
+        y = gfx_para(&top, &font_small, 24, y + 34, 352, C_PALE, a);
+        snprintf(a, sizeof a, "%d more on the SD card", net_count - rdy);
+        y = gfx_para(&top, &font_small, 24, y + 2, 352, C_SOFT, a);
+        if (screen == S_HOME)
+            gfx_para(&top, &font_small, 24, y + 14, 352, C_SOFT,
+                     store_locked ? store_locked : "The 3DS connects by itself to any network that is ready and in range.");
+        gfx_text(&top, &font_small, 24, 212, 250, C_SOFT, "START: exit");
+        gfx_text(&top, &font_small, 318, 212, 80, C_SOFT, "WiFi QR 0.2");
+    }
+    if (*toast) {
+        gfx_rect(&top, 0, 176, 400, 30, C_BLUE);
+        gfx_text(&top, &font_small, 24, 182, 352, C_WHITE, toast);
+    }
+}
+
+static void draw_button(const button *b, bool focus) {
+    uint16_t line = focus ? C_BLUE : C_LINE, fill = C_WHITE, ink = C_INK;
+    if (b->style == ST_MAIN) { fill = C_BLUE; ink = C_WHITE; line = focus ? C_NAVY : C_BLUE; }
+    if (b->style == ST_PLAIN) { fill = C_BG; }
+    if (b->style == ST_DANGER) { ink = C_RED; line = focus ? C_RED : C_LINE; }
+    int t = focus ? 2 : 1, ty = b->y + (b->h - font_small.line) / 2;
+    gfx_round(&bottom, b->x, b->y, b->w, b->h, 6, line);
+    gfx_round(&bottom, b->x + t, b->y + t, b->w - 2 * t, b->h - 2 * t, 6 - t, fill);
+    if (b->style == ST_ROW) {
+        int sw = gfx_width(&font_small, b->sub);
+        if (sw > 150) sw = 150;
+        gfx_text(&bottom, &font_small, b->x + 12, ty, b->w - 34 - sw, ink, b->label);
+        gfx_text(&bottom, &font_small, b->x + b->w - 12 - sw, ty, 150, C_GREY, b->sub);
+    } else {
+        int w = gfx_width(&font_small, b->label);
+        gfx_text(&bottom, &font_small, b->x + (b->w - w) / 2, ty, b->w - 8, ink, b->label);
+    }
+}
+
+void app_draw(void) {
+    draw_top();
+    gfx_fill(&bottom, C_BG);
+    const char *h = NULL, *t = "";
+    char n[33];
+    memcpy(n, found.ssid, 33);
+    switch (screen) {
+    case S_SCAN:
+        h = "Scan a Wi-Fi code";
+        t = *toast ? toast : "On your phone, open the Wi-Fi network and tap Share. Point the 3DS at the code until it fills the white frame.";
+        break;
+    case S_FOUND: h = n; t = store_free_slot() < 0 ? "Your 3DS already has 3 networks ready." : "Network found"; break;
+    case S_KNOWN: h = n; t = "You already have a network with this name."; break;
+    case S_SWAP: h = "Make room"; t = "Your 3DS keeps 3 networks ready. Which one should move to the SD card?"; break;
+    case S_ASK: case S_MSG: h = title; t = body; break;
+    case S_DONE: h = title; t = "Restart your 3DS so it uses the change."; break;
+    }
+    if (h) {
+        int y = 12;
+        gfx_text(&bottom, &font_big, 12, y, 296, C_INK, h);
+        gfx_para(&bottom, &font_small, 12, y + font_big.line + (4), 296, C_GREY, t);
+    }
+    if (screen == S_HOME && !net_count) gfx_para(&bottom, &font_small, 12, 100, 296, C_GREY, "No networks yet.");
+    for (int i = 0; i < btn_count; i++) draw_button(&btns[i], i == btn_focus);
+    app_dirty = false;
+}
+
+bool app_init(void) {
+    qr = quirc_new();
+    if (!qr || quirc_resize(qr, 400, SCR_H) < 0) return false;
+    store_init();
+    go(S_HOME);
+    return true;
+}
+void app_free(void) { if (qr) quirc_destroy(qr); }

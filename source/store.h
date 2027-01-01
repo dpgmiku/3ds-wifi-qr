@@ -1,0 +1,42 @@
+// Networks in the three console slots plus an unlimited library on the SD card.
+// Library files are raw 0xC00-byte slots, the same format WifiManager uses.
+#pragma once
+#include "net.h"
+
+#define MAX_NETS 128
+typedef struct {
+    wifi_slot data;
+    int slot;       // 0..2, or -1 when stored on the SD card
+    char file[40];  // library file name when slot is -1
+} entry;
+
+extern entry nets[MAX_NETS];
+extern int net_count;
+extern bool store_changed;       // a console slot was changed in this session
+extern const char *store_locked; // why nothing may be written, or NULL
+
+// Functions returning const char* give NULL on success or a message to show.
+void store_init(void);
+void store_reload(void);
+int store_free_slot(void); // -1 if all three are used
+int store_find(const char *ssid, size_t len);
+
+void store_new(wifi_slot *out, const char *ssid, size_t len, const char *pass, int enc);
+void store_edit_basic(wifi_slot *s, const char *ssid, size_t len, const char *pass, int enc);
+
+const char *store_add_slot(const wifi_slot *s, int slot);  // slot must be free
+const char *store_add_sd(const wifi_slot *s);
+const char *store_replace(const wifi_slot *s, int slot);   // old one moves to SD
+const char *store_use(int i, int evict);                   // SD -> slot; evict -1 = free slot
+const char *store_park(int i);                             // slot -> SD
+const char *store_update(int i, const wifi_slot *s);
+const char *store_delete(int i);
+const char *store_dns_all(bool automatic, const uint8_t d1[4], const uint8_t d2[4]);
+
+#define MAX_BACKUPS 64
+extern char backups[MAX_BACKUPS][40]; // newest first
+extern int backup_count;
+void store_list_backups(void);
+const char *store_backup(bool automatic);
+const char *store_restore(const char *file);
+const char *store_import(int *added);

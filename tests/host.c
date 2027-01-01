@@ -1,0 +1,179 @@
+// Runs the real app code against a simulated 3DS. See README for the command.
+#undef NDEBUG
+#include "app.h"
+#include "gfx.h"
+#include "platform.h"
+#include "store.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+static wifi_slot nand[3], pending[3];
+static int fail_write, corrupt, fail_commit, restarts, writes;
+static const char *typed;
+bool pl_slot_read(int i, void *o) { memcpy(o, &pending[i], 0xC00); return true; }
+bool pl_slot_write(int i, const void *in) {
+    writes++;
+    if (fail_write) return false;
+    memcpy(&pending[i], in, 0xC00);
+    if (corrupt) { pending[i].net.ssid[0] ^= 1; corrupt = 0; }
+    return true;
+}
+bool pl_commit(void) { if (fail_commit) return false; memcpy(nand, pending, sizeof nand); return true; }
+bool pl_keyboard(kb_kind k, const char *h, char *b, size_t cap) {
+    (void)k; (void)h;
+    if (!typed || strlen(typed) >= cap) return false;
+    strcpy(b, typed); return true;
+}
+bool pl_test_connection(int s, char *m, size_t cap) { snprintf(m, cap, "Connected to slot %d.", s + 1); return true; }
+bool pl_restart(void) { restarts++; return true; }
+void pl_present(void) {}
+
+static void shot(const char *name) {
+    char p[100];
+    app_draw();
+    snprintf(p, sizeof p, "shots/%s.ppm", name);
+    FILE *f = fopen(p, "wb");
+    if (!f) return;
+    fprintf(f, "P6 400 484 255\n");
+    for (int y = 0; y < 484; y++) for (int x = 0; x < 400; x++) {
+        uint16_t c = 0;
+        if (y < 240) c = top.px[x * 240 + 239 - y];
+        else if (y >= 244 && x >= 40 && x < 360) c = bottom.px[(x - 40) * 240 + 239 - (y - 244)];
+        fputc((c >> 11) << 3, f); fputc(((c >> 5) & 63) << 2, f); fputc((c & 31) << 3, f);
+    }
+    fclose(f);
+}
+static bool has(const char *l) { for (int i = 0; i < btn_count; i++) if (!strncmp(btns[i].label, l, strlen(l))) return true; return false; }
+static void tap(const char *l) { // exact label first, then prefix
+    for (int i = 0; i < btn_count; i++) if (!strcmp(btns[i].label, l)) {
+        app_touch(btns[i].x + btns[i].w / 2, btns[i].y + btns[i].h / 2); return; }
+    for (int i = 0; i < btn_count; i++) if (!strncmp(btns[i].label, l, strlen(l))) {
+        app_touch(btns[i].x + btns[i].w / 2, btns[i].y + btns[i].h / 2); return; }
+    fprintf(stderr, "no button '%s'; have:", l);
+    for (int i = 0; i < btn_count; i++) fprintf(stderr, " [%s]", btns[i].label);
+    fprintf(stderr, "\n"); abort();
+}
+static wifi_slot mk(const char *ssid, const char *pass) {
+    wifi_slot s = {.version = 1, .enabled = 1, .manual = 1, .dhcp = 1, .auto_dns = 1, .mtu = 1400, .proxy_port = 1};
+    slot_set_basic(&s, true, ssid, strlen(ssid), pass, ENC_WPA2_AES);
+    return s;
+}
+static void boot(void) { memcpy(pending, nand, sizeof nand); app_free(); assert(app_init()); }
+static void fresh(void) { assert(!system("rm -rf testsd && mkdir -p testsd/3ds")); memset(nand, 0, sizeof nand); }
+static void scan(const char *file) {
+    static uint16_t f[96000];
+    FILE *h = fopen(file, "rb"); assert(h && fread(f, 2, 96000, h) == 96000); fclose(h);
+    app_camera(f);
+}
+static bool on_sd(const char *n) { int i = store_find(n, strlen(n)); return i >= 0 && nets[i].slot < 0; }
+static int in_slot(const char *n) { int i = store_find(n, strlen(n)); return i < 0 ? -1 : nets[i].slot; }
+
+int main(int argc, char **argv) {
+    const char *qr = argc > 1 ? argv[1] : NULL; // 400x240 RGB565, WIFI:S:CafeGuest;T:WPA;P:flatwhite42;;
+    mkdir("shots", 0777);
+
+    fresh(); boot(); // nothing saved: refuses to write
+    assert(store_locked); tap("Scan"); assert(has("OK")); shot("locked"); assert(!writes);
+
+    fresh(); nand[0] = mk("Home", "secret123"); nand[0].net.key[3] ^= 1; nand[0].crc = slot_crc(&nand[0]);
+    boot(); assert(store_locked); // unfamiliar key: refuses to write
+
+    fresh(); nand[0] = mk("Home", "secret123"); boot(); // normal case
+    assert(!store_locked && net_count == 1); shot("home");
+    if (qr) {
+        tap("Scan"); assert(app_wants_camera()); scan(qr); shot("found");
+        tap("Save network"); shot("done");
+        assert(in_slot("CafeGuest") == 1 && !memcmp(&nand[0], &(wifi_slot[]){mk("Home", "secret123")}[0], 0xC00));
+        wifi_slot w = mk("CafeGuest", "flatwhite42"); assert(!memcmp(&nand[1], &w, 0xC00));
+        store_list_backups(); assert(backup_count == 1);
+        tap("Restart"); assert(restarts == 1);
+        boot(); tap("Scan"); scan(qr); shot("known"); tap("Update password"); assert(net_count == 2);
+    }
+    boot();
+    // type in with validation
+    tap("Type"); typed = "Zażółć Straße"; tap("Name"); typed = "short"; tap("Password"); shot("basic");
+    tap("Done"); tap("Save"); assert(has("OK")); tap("OK"); tap("Name and"); typed = "longenough"; tap("Password"); tap("Done");
+    tap("IP"); tap("Automatic IP"); typed = "192.168.1.300"; tap("IP address"); assert(has("OK")); tap("OK");
+    typed = "192.168.1.20"; tap("IP address"); typed = "192.168.1.1"; tap("Gateway"); tap("DNS 1"); shot("ip"); tap("Done");
+    tap("Proxy"); tap("Use a proxy"); typed = "proxy.local"; tap("Server"); typed = "70000"; tap("Port"); tap("OK");
+    typed = "3128"; tap("Port"); tap("Needs"); typed = "me"; tap("User"); tap("Password"); shot("proxy"); tap("Done"); shot("edit");
+    tap("Save"); tap("Later");
+    int z = store_find("Zażółć Straße", strlen("Zażółć Straße"));
+    assert(z >= 0 && !nets[z].data.dhcp && nets[z].data.proxy_port == 3128 && nets[z].data.ip[3] == 20);
+
+    // full: swap keeps everything
+    if (store_free_slot() >= 0) { tap("Type"); typed = "Filler"; tap("Name"); typed = "fillerpass"; tap("Password"); tap("Done"); tap("Save"); tap("Later"); }
+    assert(store_free_slot() < 0);
+    tap("Type"); typed = "Office"; tap("Name"); typed = "officepass"; tap("Password"); tap("Done"); tap("Save");
+    shot("swap"); wifi_slot home = nand[0]; tap("Home"); tap("Later");
+    assert(on_sd("Home") && in_slot("Office") == 0 && net_count == 4);
+    assert(!memcmp(&nets[store_find("Home", 4)].data, &home, 0xC00));
+    shot("home_full");
+    // bring it back
+    tap("Home"); shot("net_sd"); tap("Use on"); tap("Office"); tap("Later"); assert(in_slot("Home") == 0 && on_sd("Office") && net_count == 4);
+
+    // failures never lose a network or change the console
+    wifi_slot before[3]; memcpy(before, nand, sizeof before);
+    for (int m = 0; m < 3; m++) {
+        fail_write = m == 0; corrupt = m == 1; fail_commit = m == 2;
+        tap("Office"); tap("Use on"); tap("Home"); assert(has("OK")); if (!m) shot("error"); tap("OK");
+        fail_write = corrupt = fail_commit = 0;
+        assert(!memcmp(before, nand, sizeof before) && !memcmp(before, pending, sizeof before));
+        assert(net_count == 4 && in_slot("Home") == 0 && on_sd("Office"));
+    }
+    // SD card not writable: nothing changes
+    assert(!system("mv testsd/3ds/wifi-qr/networks testsd/3ds/wifi-qr/gone"));
+    int keep = store_find("Home", 4); tap("Home"); (void)keep; tap("Move to SD"); assert(has("OK"));
+    assert(!memcmp(before, nand, sizeof before));
+    assert(!system("mv testsd/3ds/wifi-qr/gone testsd/3ds/wifi-qr/networks")); store_reload(); tap("OK");
+
+    // backup, wreck, restore
+    tap("Tools"); shot("tools"); tap("Back up"); tap("OK"); tap("Back");
+    tap("Home"); tap("Delete"); shot("delete"); tap("Delete"); tap("Later"); assert(store_find("Home", 4) < 0 && store_free_slot() == 0);
+    tap("Tools"); tap("Change DNS"); shot("dns"); tap("Cloudflare"); tap("Later");
+    for (int i = 0; i < net_count; i++) assert(nets[i].data.dns1[0] == 1 && !nets[i].data.auto_dns);
+    tap("Tools"); tap("Restore"); shot("backups");
+    int b = -1; for (int i = 0; i < backup_count; i++) if (backups[i][0] == 'm') b = i;
+    assert(b >= 0 && b < 4); app_touch(160, btns[b].y + 5); tap("Restore"); tap("Later");
+    assert(!memcmp(before, nand, sizeof before) && on_sd("Office"));
+
+    // damaged backup is refused
+    FILE *f = fopen("testsd/3ds/wifi-qr/backups/manual-99990101-000000-0.wqb", "wb"); fwrite("WQB1\5\0\0\0x", 1, 9, f); fclose(f);
+    tap("Tools"); tap("Restore"); app_touch(160, btns[0].y + 5); tap("Restore"); assert(has("OK")); tap("OK");
+    assert(!memcmp(before, nand, sizeof before));
+
+    // WifiManager import, skips junk and duplicates
+    mkdir("testsd/3ds/WifiManager", 0777);
+    wifi_slot o = mk("Old hotel", "hotelpass1");
+    f = fopen("testsd/3ds/WifiManager/a.bin", "wb"); fwrite(&o, 1, 0xC00, f); fclose(f);
+    f = fopen("testsd/3ds/WifiManager/b.bin", "wb"); fwrite(&o, 1, 0xC00, f); fclose(f);
+    f = fopen("testsd/3ds/WifiManager/c.bin", "wb"); fwrite("junk", 1, 4, f); fclose(f);
+    tap("Tools"); tap("Import"); shot("import"); tap("OK"); assert(on_sd("Old hotel"));
+    int cnt = net_count; tap("Tools"); tap("Import"); tap("OK"); assert(net_count == cnt);
+
+    // WPS network: movable, not editable
+    fresh(); nand[0] = mk("Home", "secret123"); wifi_slot *w = &nand[2];
+    w->version = 1; w->multi_enable = 1; w->multi_type = 1; w->multi_count = 1; w->multi[0] = mk("WPSnet", "wpspass99").net; w->dhcp = w->auto_dns = 1; w->mtu = 1400; w->crc = slot_crc(w);
+    wifi_slot wps = *w; boot(); assert(in_slot("WPSnet") == 2);
+    tap("WPSnet"); tap("Edit"); tap("Name and"); assert(has("OK")); tap("OK"); tap("Cancel"); tap("Move to SD"); tap("Later");
+    assert(on_sd("WPSnet") && !slot_used(&nand[2])); tap("WPSnet"); tap("Use on"); tap("Later"); assert(!memcmp(&nand[1], &wps, 0xC00));
+
+    // everything deleted: the stored template still allows adding
+    while (net_count) { app_touch(160, btns[1].y + 5); tap("Delete"); tap("Delete"); if (has("Later")) tap("Later"); }
+    boot(); assert(!store_locked && !net_count); shot("empty");
+    // START with pending changes asks, second press leaves
+    store_changed = true; app_keys(K_START); assert(!app_quit); shot("quit"); app_keys(K_START); assert(app_quit);
+
+    // random input never crashes or leaves an invalid slot
+    srand(1);
+    fresh(); nand[0] = mk("Home", "secret123"); boot(); typed = "192.168.0.7";
+    for (int i = 0; i < 20000; i++) {
+        if (rand() % 3) app_touch(rand() % 320, rand() % 240); else app_keys(1u << rand() % 9);
+        if (i % 50 == 0) app_draw();
+        for (int s = 0; s < 3; s++) assert(!slot_used(&nand[s]) || nand[s].crc == slot_crc(&nand[s]));
+    }
+    app_free(); puts("all tests passed"); return 0;
+}

@@ -1,0 +1,20 @@
+// Interface and behaviour, independent of the console.
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef enum { K_UP = 1, K_DOWN = 2, K_LEFT = 4, K_RIGHT = 8, K_A = 16, K_B = 32, K_START = 64, K_L = 128, K_R = 256 } app_key;
+
+typedef struct { int x, y, w, h, style, act, arg; char label[72], sub[24]; } button;
+extern button btns[10];
+extern int btn_count, btn_focus;
+
+bool app_init(void);
+void app_free(void);
+void app_keys(uint32_t down);
+void app_touch(int x, int y);
+bool app_wants_camera(void);
+void app_camera(const uint16_t *frame); // 400x240 RGB565
+void app_camera_error(void);
+void app_draw(void);                    // redraws both surfaces
+extern bool app_dirty, app_quit;

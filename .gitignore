@@ -1,0 +1,10 @@
+build/
+*.3dsx
+*.elf
+*.smdh
+/host
+/qr.bin
+/shots/
+/testsd/
+*.cia
+*.bnr
