@@ -66,10 +66,22 @@ static void fresh(void) { assert(!system("rm -rf testsd && mkdir -p testsd/3ds")
 static void scan(const char *file) {
     static uint16_t f[96000];
     FILE *h = fopen(file, "rb"); assert(h && fread(f, 2, 96000, h) == 96000); fclose(h);
-    app_camera(f);
+    for (int i = 0; i < 6 && app_wants_camera(); i++) app_camera(f); // the scanner alternates between modes
 }
 static bool on_sd(const char *n) { int i = store_find(n, strlen(n)); return i >= 0 && nets[i].slot < 0; }
 static int in_slot(const char *n) { int i = store_find(n, strlen(n)); return i < 0 ? -1 : nets[i].slot; }
+
+// Detection rate on simulated camera pictures: blurred, noisy, small, dark mode
+static void rate(int n, char **f) {
+    int ok = 0, dark = 0, dark_ok = 0;
+    for (int i = 0; i < n; i++) {
+        boot(); tap("Scan"); scan(f[i]);
+        bool hit = !app_wants_camera(), d = strstr(f[i], "dark") != NULL;
+        ok += hit; dark += d; dark_ok += d && hit;
+    }
+    printf("read %d of %d simulated pictures, %d of %d in dark mode\n", ok, n, dark_ok, dark);
+    assert(ok * 10 >= n * 8 && dark_ok * 10 >= dark * 8);
+}
 
 int main(int argc, char **argv) {
     const char *qr = argc > 1 ? argv[1] : NULL; // 400x240 RGB565, WIFI:S:CafeGuest;T:WPA;P:flatwhite42;;
@@ -92,6 +104,9 @@ int main(int argc, char **argv) {
         tap("Restart"); assert(restarts == 1);
         boot(); tap("Scan"); scan(qr); shot("known"); tap("Update password"); assert(net_count == 2);
     }
+    if (argc > 2) rate(argc - 2, argv + 2);
+    boot(); tap("Scan"); static uint16_t grey[96000]; app_camera(grey); shot("scan"); app_keys(K_SELECT); shot("photo");
+    struct stat st; assert(!stat("testsd/3ds/wifi-qr/camera.bmp", &st) && st.st_size == 54 + 288000);
     boot();
     // type in with validation
     tap("Type"); typed = "Zażółć Straße"; tap("Name"); typed = "short"; tap("Password"); shot("basic");
@@ -171,7 +186,7 @@ int main(int argc, char **argv) {
     srand(1);
     fresh(); nand[0] = mk("Home", "secret123"); boot(); typed = "192.168.0.7";
     for (int i = 0; i < 20000; i++) {
-        if (rand() % 3) app_touch(rand() % 320, rand() % 240); else app_keys(1u << rand() % 9);
+        if (rand() % 3) app_touch(rand() % 320, rand() % 240); else app_keys(1u << rand() % 10);
         if (i % 50 == 0) app_draw();
         for (int s = 0; s < 3; s++) assert(!slot_used(&nand[s]) || nand[s].crc == slot_crc(&nand[s]));
     }

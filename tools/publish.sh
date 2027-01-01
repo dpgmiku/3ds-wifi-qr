@@ -8,7 +8,7 @@ mv wifi-qr.cia "wifi-qr-$tag.cia"
 mv wifi-qr.3dsx "wifi-qr-$tag.3dsx"
 python3 -c 'import sys, qrcode; qrcode.make(sys.argv[1]).save(sys.argv[2])' "$base/wifi-qr-$tag.cia" "install-qr-$tag.png"
 cat > notes.md <<EOF
-**Not yet tested on a real 3DS.** Make a NAND backup first, and check that your saved networks are listed correctly before you save anything.
+**Test build.** Make a NAND backup first, and check that your saved networks are listed correctly before you save anything.
 
 Install with FBI: Remote Install, then Scan QR Code. Built from $commit.
 

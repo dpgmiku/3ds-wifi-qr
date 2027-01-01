@@ -1,7 +1,7 @@
 #include "app.h"
 #include "gfx.h"
 #include "platform.h"
-#include "quirc.h"
+#include "scan.h"
 #include "store.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,17 +38,18 @@ static int ask_act;
 static wifi_slot ed;
 static struct { char ssid[80], pass[80]; int enc; } eb; // basic fields being edited
 static wifi_creds found;
-static struct quirc *qr;
+static int scan_mode, scan_quiet;
 static uint16_t cam[400 * SCR_H];
 static bool cam_ok;
 
 static void build(void);
+static void save_photo(void);
 
 static void go(int s) {
     screen = s;
     btn_focus = 0;
     if (s == S_HOME || s == S_BACKUPS) page = 0;
-    if (s == S_SCAN) { cam_ok = false; *toast = 0; }
+    if (s == S_SCAN) { cam_ok = false; *toast = 0; scan_mode = scan_quiet = 0; }
     build();
 }
 static void message(const char *t, const char *b, int then) {
@@ -509,6 +510,7 @@ void app_keys(uint32_t k) {
         page = (page + (k & K_R ? 1 : pages - 1)) % pages;
         build();
     }
+    if (k & K_SELECT && screen == S_SCAN && cam_ok) { save_photo(); return; }
     if (k & K_A) { button b = btns[btn_focus]; act(b.act, b.arg); }
     else if (k & K_B) go_back();
 }
@@ -529,29 +531,47 @@ void app_touch(int x, int y) {
 bool app_wants_camera(void) { return screen == S_SCAN; }
 void app_camera_error(void) { message("Camera not available", "You can type the network in instead.", S_HOME); }
 
+static void use_code(const char *text, int len) {
+    const char *e = wifi_qr_parse(text, len, &found);
+    if (e) { say(e); scan_quiet = 0; return; }
+    store_new(&ed, found.ssid, found.ssid_len, found.pass, found.sec == SEC_WPA ? ENC_WPA2_AES : ENC_OPEN);
+    *toast = 0;
+    cur = store_find(found.ssid, found.ssid_len);
+    go(cur >= 0 ? S_KNOWN : S_FOUND);
+}
+
 void app_camera(const uint16_t *frame) {
-    static struct quirc_code code;
-    static struct quirc_data data;
     if (screen != S_SCAN) return;
     memcpy(cam, frame, sizeof cam);
     cam_ok = app_dirty = true;
-    uint8_t *img = quirc_begin(qr, NULL, NULL);
-    for (int i = 0; i < 400 * SCR_H; i++) {
-        uint16_t p = frame[i];
-        img[i] = ((p >> 11) & 31) * 2 + ((p >> 5) & 63) * 2 + (p & 31) * 2;
+    const char *text;
+    int len;
+    scan_result r = scan_frame(cam, scan_mode, &text, &len);
+    scan_mode = (scan_mode + 1) % SCAN_MODES;
+    if (r == SCAN_OK) { use_code(text, len); return; }
+    if (r == SCAN_UNREADABLE) { say("Code seen. Hold still, or move a little closer or further away."); scan_quiet = 0; }
+    if (++scan_quiet == 12) *toast = 0;
+}
+
+// Saves what the camera sees, to find out why a code is not read.
+static void save_photo(void) {
+    static uint8_t line[400 * 3];
+    const uint32_t size = 54 + sizeof line * SCR_H;
+    uint8_t h[54] = {'B', 'M', size & 255, size >> 8 & 255, size >> 16, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0,
+                     400 & 255, 400 >> 8, 0, 0, SCR_H, 0, 0, 0, 1, 0, 24};
+    FILE *f = fopen(SD_ROOT "/wifi-qr/camera.bmp", "wb");
+    bool ok = f && fwrite(h, sizeof h, 1, f) == 1;
+    for (int y = SCR_H - 1; ok && y >= 0; y--) {
+        for (int x = 0; x < 400; x++) {
+            uint16_t p = cam[y * 400 + x];
+            line[x * 3] = (p & 31) << 3; line[x * 3 + 1] = ((p >> 5) & 63) << 2; line[x * 3 + 2] = (p >> 11) << 3;
+        }
+        ok = fwrite(line, sizeof line, 1, f) == 1;
     }
-    quirc_end(qr);
-    for (int i = 0; i < quirc_count(qr); i++) {
-        quirc_extract(qr, i, &code);
-        if (quirc_decode(&code, &data)) continue;
-        const char *e = wifi_qr_parse((const char *)data.payload, data.payload_len, &found);
-        if (e) { say(e); continue; }
-        store_new(&ed, found.ssid, found.ssid_len, found.pass, found.sec == SEC_WPA ? ENC_WPA2_AES : ENC_OPEN);
-        *toast = 0;
-        cur = store_find(found.ssid, found.ssid_len);
-        go(cur >= 0 ? S_KNOWN : S_FOUND);
-        return;
-    }
+    if (f) ok = fclose(f) == 0 && ok;
+    message(ok ? "Photo saved" : "That did not work",
+            ok ? "It is on the SD card: /3ds/wifi-qr/camera.bmp. If the code is readable in it, so is the password."
+               : "Could not write to the SD card.", S_SCAN);
 }
 
 // ---- Drawing ---------------------------------------------------------------
@@ -614,7 +634,7 @@ static void draw_top(void) {
             gfx_para(&top, &font_small, 24, y + 14, 352, C_SOFT,
                      store_locked ? store_locked : "The 3DS connects by itself to any network that is ready and in range.");
         gfx_text(&top, &font_small, 24, 212, 250, C_SOFT, "START: exit");
-        gfx_text(&top, &font_small, 318, 212, 80, C_SOFT, "WiFi QR 0.2");
+        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.2.1");
     }
     if (*toast) {
         gfx_rect(&top, 0, 176, 400, 30, C_BLUE);
@@ -650,7 +670,8 @@ void app_draw(void) {
     switch (screen) {
     case S_SCAN:
         h = "Scan a Wi-Fi code";
-        t = *toast ? toast : "On your phone, open the Wi-Fi network and tap Share. Point the 3DS at the code until it fills the white frame.";
+        t = *toast ? toast : "Hold the 3DS about 25 cm from the phone, then move slowly until the code looks sharp. "
+                                "It can be smaller than the frame.\nSELECT: save a photo if it does not work.";
         break;
     case S_FOUND: h = n; t = store_free_slot() < 0 ? "Your 3DS already has 3 networks ready." : "Network found"; break;
     case S_KNOWN: h = n; t = "You already have a network with this name."; break;
@@ -669,10 +690,9 @@ void app_draw(void) {
 }
 
 bool app_init(void) {
-    qr = quirc_new();
-    if (!qr || quirc_resize(qr, 400, SCR_H) < 0) return false;
+    if (!scan_init()) return false;
     store_init();
     go(S_HOME);
     return true;
 }
-void app_free(void) { if (qr) quirc_destroy(qr); }
+void app_free(void) { scan_free(); }

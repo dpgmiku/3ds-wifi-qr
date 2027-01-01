@@ -7,12 +7,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define W 400
-#define FRAME_BYTES (W * SCR_H * 2)
+// The camera's full resolution. Only the middle 400x240 is used, pixel for
+// pixel, which works like a 1.6x zoom: codes stay large at a distance where
+// the fixed-focus lens is sharp.
+#define CAM_W 640
+#define CAM_H 480
+#define FRAME_BYTES (CAM_W * CAM_H * 2)
 
 u32 __stacksize__ = 128 * 1024; // quirc needs more than the 32 KB default
 
-static u16 *frame;
+static u16 *frame, view[400 * SCR_H];
 static bool cam_open;
 
 // ---- Settings --------------------------------------------------------------
@@ -98,7 +102,7 @@ void pl_present(void) {
 static bool camera_open(void) {
     if (R_FAILED(camInit())) return false;
     cam_open = true;
-    if (R_FAILED(CAMU_SetSize(SELECT_OUT1, SIZE_CTR_TOP_LCD, CONTEXT_A)) ||
+    if (R_FAILED(CAMU_SetSize(SELECT_OUT1, SIZE_VGA, CONTEXT_A)) ||
         R_FAILED(CAMU_SetOutputFormat(SELECT_OUT1, OUTPUT_RGB_565, CONTEXT_A))) return false;
     CAMU_SetNoiseFilter(SELECT_OUT1, true);
     CAMU_SetAutoExposure(SELECT_OUT1, true);
@@ -116,8 +120,8 @@ static bool camera_grab(void) {
     u32 unit;
     Handle done = 0;
     bool ok = false;
-    if (R_FAILED(CAMU_GetMaxBytes(&unit, W, SCR_H))) return false;
-    CAMU_SetTransferBytes(PORT_CAM1, unit, W, SCR_H);
+    if (R_FAILED(CAMU_GetMaxBytes(&unit, CAM_W, CAM_H))) return false;
+    CAMU_SetTransferBytes(PORT_CAM1, unit, CAM_W, CAM_H);
     CAMU_ClearBuffer(PORT_CAM1);
     CAMU_StartCapture(PORT_CAM1);
     if (R_SUCCEEDED(CAMU_SetReceiving(&done, frame, PORT_CAM1, FRAME_BYTES, (s16)unit))) {
@@ -126,6 +130,8 @@ static bool camera_grab(void) {
         svcCloseHandle(done);
     }
     CAMU_StopCapture(PORT_CAM1);
+    for (int y = 0; ok && y < SCR_H; y++)
+        memcpy(view + y * 400, frame + (y + (CAM_H - SCR_H) / 2) * CAM_W + (CAM_W - 400) / 2, 800);
     return ok;
 }
 
@@ -140,8 +146,9 @@ static void on_apt(APT_HookType t, void *p) {
 int main(void) {
     static const struct { u32 from; app_key to; } map[] = {
         {KEY_UP, K_UP}, {KEY_DOWN, K_DOWN}, {KEY_LEFT, K_LEFT}, {KEY_RIGHT, K_RIGHT}, {KEY_A, K_A}, {KEY_B, K_B},
-        {KEY_START, K_START}, {KEY_L, K_L}, {KEY_R, K_R}};
+        {KEY_START, K_START}, {KEY_L, K_L}, {KEY_R, K_R}, {KEY_SELECT, K_SELECT}};
     gfxInit(GSP_RGB565_OES, GSP_RGB565_OES, false);
+    osSetSpeedupEnable(true); // faster scanning on New 3DS models
     bool cfg = R_SUCCEEDED(cfguInit());
     frame = malloc(FRAME_BYTES);
     aptHookCookie hook;
@@ -162,7 +169,7 @@ int main(void) {
             if (app_wants_camera()) {
                 if (app_dirty) { app_draw(); pl_present(); }
                 if (!cam_open) { misses = 0; if (!camera_open()) { camera_close(); app_camera_error(); } }
-                else if (camera_grab()) { misses = 0; app_camera(frame); }
+                else if (camera_grab()) { misses = 0; app_camera(view); }
                 else if (++misses > 20) { camera_close(); app_camera_error(); }
             } else camera_close();
 

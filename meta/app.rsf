@@ -118,6 +118,7 @@ AccessControlInfo:
     - gsp::Gpu
     - hid:USER
     - ndm:u
+    - ptm:sysm
     - ptm:u
 
 SystemControlInfo:
