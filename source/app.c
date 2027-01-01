@@ -670,7 +670,7 @@ void app_draw(void) {
     switch (screen) {
     case S_SCAN:
         h = "Scan a Wi-Fi code";
-        t = *toast ? toast : "Hold the 3DS about 25 cm from the phone, then move slowly until the code looks sharp. "
+        t = *toast ? toast : "Hold the 3DS straight, about 25 cm from the phone. Move slowly until the code looks sharp. "
                                 "It can be smaller than the frame.\nSELECT: save a photo if it does not work.";
         break;
     case S_FOUND: h = n; t = store_free_slot() < 0 ? "Your 3DS already has 3 networks ready." : "Network found"; break;

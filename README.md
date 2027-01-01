@@ -19,7 +19,8 @@ files on the SD card, so use whichever you like. Title ID: `000400000F9C4E00`.
 ## Scanning
 
 Hold the 3DS about 25 cm from the phone and move slowly until the code looks sharp. Very close is blurry, because the
-camera cannot focus there. Dark-mode codes (white on black) work too. If a code is not read, press SELECT to save what the
+camera cannot focus there. Dark-mode codes (white on black) and the dotted style of
+Samsung phones, with round corners and a logo, work too. If a code is not read, press SELECT to save what the
 camera sees as `/3ds/wifi-qr/camera.bmp`. A readable code in that photo contains the password.
 
 ## Before the first run

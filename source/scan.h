@@ -13,5 +13,5 @@ bool scan_init(void);
 void scan_free(void);
 // Each mode looks at the picture differently; call with 0..SCAN_MODES-1 in turn.
 // Even modes: dark code on light. Odd modes: light on dark (Android's dark theme).
-// 0-1: as is. 2-3: for blurred codes. 4-5: for uneven light and glow.
+// 0-1: for uneven light and glow. 2-3: for blurred codes. 4-5: as is.
 scan_result scan_frame(const uint16_t *frame, int mode, const char **text, int *len);

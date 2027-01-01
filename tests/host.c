@@ -80,7 +80,7 @@ static void rate(int n, char **f) {
         ok += hit; dark += d; dark_ok += d && hit;
     }
     printf("read %d of %d simulated pictures, %d of %d in dark mode\n", ok, n, dark_ok, dark);
-    assert(ok * 10 >= n * 8 && dark_ok * 10 >= dark * 8);
+    assert(ok * 10 >= n * 9 && dark_ok * 10 >= dark * 9);
 }
 
 int main(int argc, char **argv) {
@@ -105,6 +105,12 @@ int main(int argc, char **argv) {
         boot(); tap("Scan"); scan(qr); shot("known"); tap("Update password"); assert(net_count == 2);
     }
     if (argc > 2) rate(argc - 2, argv + 2);
+    boot(); tap("Scan"); // noise must never crash the scanner or look like a code
+    for (int i = 0; i < 60; i++) {
+        static uint16_t z[96000];
+        for (int k = 0; k < 96000; k++) z[k] = i % 3 ? (rand() >> 4) : ((k / 400 / (i + 2) + k % 400 / (i + 2)) & 1) * 65535;
+        app_camera(z); assert(app_wants_camera());
+    }
     boot(); tap("Scan"); static uint16_t grey[96000]; app_camera(grey); shot("scan"); app_keys(K_SELECT); shot("photo");
     struct stat st; assert(!stat("testsd/3ds/wifi-qr/camera.bmp", &st) && st.st_size == 54 + 288000);
     boot();
