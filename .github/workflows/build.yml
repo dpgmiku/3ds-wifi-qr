@@ -8,7 +8,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: pip install --break-system-packages qrcode pillow
       - run: python3 tools/make_test_qr.py "WIFI:S:CafeGuest;T:WPA;P:flatwhite42;H:false;;" qr.bin
       - run: >
@@ -19,14 +19,14 @@ jobs:
     runs-on: ubuntu-latest
     container: devkitpro/devkitarm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: make TARGET=wifi-qr
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wifi-qr
           path: wifi-qr.3dsx
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: for-cia
           path: |
@@ -41,8 +41,8 @@ jobs:
       MAKEROM_COMMIT: d52c2b0e788c2d085763d7c5dcc4b2edd9ffb7d8
       BANNERTOOL_COMMIT: 734d33be79fd3f8c29c6296158f06ac7c5ca9dcb
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: for-cia
       - name: Build makerom and bannertool from source
@@ -60,8 +60,41 @@ jobs:
           cp Project_CTR/makerom/bin/makerom bt/bannertool bin/
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: tools/make_cia.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wifi-qr-cia
           path: wifi-qr.cia
           if-no-files-found: error
+  release: # a tag such as v0.2.0 publishes both files and a QR code for FBI
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    needs: [test, build, cia]
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: wifi-qr
+      - uses: actions/download-artifact@v8
+        with:
+          name: wifi-qr-cia
+      - run: |
+          mv wifi-qr.cia "wifi-qr-$TAG.cia"
+          mv wifi-qr.3dsx "wifi-qr-$TAG.3dsx"
+          pip install --break-system-packages qrcode pillow
+          python3 -c 'import os, qrcode; e = os.environ; qrcode.make("https://github.com/%s/releases/download/%s/wifi-qr-%s.cia" % (e["GH_REPO"], e["TAG"], e["TAG"])).save("install-qr-%s.png" % e["TAG"])'
+          cat > notes.md <<EOF
+          **Not yet tested on a real 3DS.** Make a NAND backup first, and check that your saved networks are listed correctly before you save anything.
+
+          Install with FBI: Remote Install, then Scan QR Code.
+
+          ![QR code](https://github.com/$GH_REPO/releases/download/$TAG/install-qr-$TAG.png)
+          EOF
+          # The release exists already if the tag was made on GitHub's "new release" page.
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --prerelease --notes ""
+          gh release upload "$TAG" --clobber "wifi-qr-$TAG.cia" "wifi-qr-$TAG.3dsx" "install-qr-$TAG.png"
+          gh release edit "$TAG" --prerelease --title "WiFi QR $TAG" --notes-file notes.md
