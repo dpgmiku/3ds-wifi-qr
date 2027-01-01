@@ -6,3 +6,5 @@ build/
 /qr.bin
 /shots/
 /testsd/
+*.cia
+*.bnr

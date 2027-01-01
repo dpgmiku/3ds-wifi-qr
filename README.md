@@ -12,6 +12,10 @@ Push this folder to a GitHub repository and download `wifi-qr.3dsx` from the Act
 
 Copy `wifi-qr.3dsx` to `/3ds/` on the SD card and start it from the Homebrew Launcher.
 
+**CIA:** the Actions run also builds `wifi-qr.cia`, which puts the app on the HOME Menu. Install it with FBI. To package it
+yourself, run `tools/make_cia.sh` after `make`, with `makerom` and `bannertool` on the PATH. Both versions share the same
+files on the SD card, so use whichever you like. Title ID: `000400000F9C4E00`.
+
 ## Before the first run
 
 - Make a NAND backup in GodMode9. The app writes to the system's config save.
