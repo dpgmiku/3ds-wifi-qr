@@ -1,4 +1,4 @@
-# WiFi QR 0.5.0
+# WiFi QR 0.5.1
 
 Manages Wi-Fi networks on a homebrewed 3DS. Scan the QR code Android shows under "Share", or type a network in.
 
@@ -42,12 +42,17 @@ camera sees as `/3ds/wifi-qr/camera.bmp`. A readable code in that photo contains
 - A network that leaves a slot is written to the SD card, and checked, before the slot is touched.
 - Every slot is read back before the change is committed, and undone if it differs.
 
+The 3DS's network service appears to keep its own copy of the connections and to save the one in use over a change when the console
+goes down. So before **Restart now** the app goes offline and writes its changes last, and at the next start it checks that
+they are still there and offers to repair them. Use **Restart now** rather than the power button after a change.
+
 ## Files on the SD card (`/3ds/wifi-qr/`)
 
 - `networks/*.bin`: one network each, raw 0xC00-byte slots, the same format WifiManager uses.
 - `backups/*.wqb`: all networks in one file.
 - `connection-test.txt`: technical results of connection tests, without names or passwords.
 - `aside.bin`: which places the networks set aside by "Only use this one" belong to.
+- `intent.bin`: the last change, to check after a restart that the 3DS kept it.
 - `template.bin`: a blank network in this console's format.
 
 **These files contain passwords in plain text.**

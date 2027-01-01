@@ -23,7 +23,7 @@
 enum { ST_SLOT, ST_ROW, ST_MAIN, ST_PLAIN, ST_DANGER };
 enum { S_HOME, S_SD, S_SCAN, S_FOUND, S_KNOWN, S_SWAP, S_NET, S_EDIT, S_BASIC, S_IP, S_PROXY, S_TOOLS, S_ORDER,
        S_BACKUPS, S_DNS, S_ASK, S_DONE, S_MSG };
-enum { A_GO, A_EMPTY, A_CONNECT, A_ASK_ONLY, A_ONLY, A_USE_ALL, A_ASK_ALL, A_GRAB, A_SAVE_ORDER, A_TEST_ALL, A_SCAN, A_TYPE, A_NET, A_PAGE, A_SAVE_NEW, A_NEW_SD, A_EVICT, A_USE, A_PARK, A_TEST, A_SHOW, A_COPY,
+enum { A_GO, A_EMPTY, A_REPAIR, A_KEEP, A_CONNECT, A_ASK_ONLY, A_ONLY, A_USE_ALL, A_ASK_ALL, A_GRAB, A_SAVE_ORDER, A_TEST_ALL, A_SCAN, A_TYPE, A_NET, A_PAGE, A_SAVE_NEW, A_NEW_SD, A_EVICT, A_USE, A_PARK, A_TEST, A_SHOW, A_COPY,
        A_EDIT, A_SAVE_EDIT, A_KNOWN_UPDATE, A_KNOWN_NEW, A_F_NAME, A_F_PASS, A_F_SEC, A_F_DHCP, A_F_ADDR, A_F_ADNS,
        A_F_PROXY, A_F_HOST, A_F_PORT, A_F_AUTH, A_F_PUSER, A_F_PPASS, A_F_MTU, A_DNS_SET, A_DNS_TYPE, A_BACKUP,
        A_RESTORE, A_IMPORT, A_ASK_DELETE, A_ASK_RESTORE, A_DELETE, A_RESTART, A_QUIT, A_LEAVE_EDIT };
@@ -297,7 +297,8 @@ static void build(void) {
         add(8, 198, 304, 34, ST_PLAIN, A_GO, S_TOOLS, "Back", NULL);
         break;
     case S_ASK:
-        add(8, 198, 150, 34, ST_PLAIN, A_GO, back_screen, "Cancel", NULL);
+        if (ask_act == A_REPAIR) add(8, 198, 150, 34, ST_PLAIN, A_KEEP, 0, "Keep as it is", NULL);
+        else add(8, 198, 150, 34, ST_PLAIN, A_GO, back_screen, "Cancel", NULL);
         add(162, 198, 150, 34, ask_act == A_DELETE ? ST_DANGER : ST_MAIN, ask_act, 0, ask_yes, NULL);
         break;
     case S_DONE:
@@ -644,7 +645,12 @@ static void act(int a, int arg) {
             "ones are added. Your current networks are backed up first.", "Restore", A_RESTORE, S_BACKUPS);
         break;
     case A_RESTORE: finish(store_restore(restore_file), "Backup restored", true); break;
+    case A_REPAIR: finish(store_repair(), "Repaired", true); break;
+    case A_KEEP: store_forget(); go(S_HOME); break;
     case A_RESTART:
+        say("Saving and restarting...");
+        app_draw(); pl_present();
+        if ((e = store_before_restart())) { message("Not restarted", e, S_HOME); break; }
         if (!pl_restart()) message("Please restart by hand", "Turn the 3DS off and on again.", S_HOME);
         break;
     case A_QUIT: app_quit = true; break;
@@ -856,7 +862,7 @@ static void draw_top(void) {
                          "The same three connections, in the same order, as in System Settings. The 3DS picks one by itself. "
                          "To choose, tap one. To change the order, drag the handle or press X.");
         gfx_text(&top, &font_small, 24, 212, 250, C_SOFT, "START: exit");
-        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.5.0");
+        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.5.1");
     }
     if (*toast) {
         gfx_rect(&top, 0, 176, 400, 30, C_BLUE);
@@ -936,6 +942,13 @@ bool app_init(void) {
     if (!scan_init()) return false;
     store_init();
     go(S_HOME);
+    char meant[33], is[33], t[200];
+    int undone = store_locked ? -1 : store_undone(meant, is);
+    if (undone >= 0) {
+        snprintf(t, sizeof t, "Connection %d should be %s, but the 3DS has changed it to %s. Put it right? It needs one more restart.",
+                 undone + 1, meant[0] ? meant : "empty", is[0] ? is : "empty");
+        ask("The 3DS undid a change", t, "Repair", A_REPAIR, S_HOME);
+    }
     return true;
 }
 void app_free(void) { scan_free(); }
