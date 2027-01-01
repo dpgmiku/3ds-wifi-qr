@@ -1,8 +1,8 @@
-# WiFi QR 0.3.0
+# WiFi QR 0.5.0
 
 Manages Wi-Fi networks on a homebrewed 3DS. Scan the QR code Android shows under "Share", or type a network in.
 
-**Status:** scanning and saving work on a real 3DS. The connection test was rewritten in 0.3.0 and needs to be tried there.
+**Status:** scanning, saving and connecting work on a real 3DS. The newest features may not have been tried there yet; see the pull requests.
 
 ## Build
 
@@ -23,6 +23,13 @@ camera cannot focus there. Dark-mode codes (white on black) and the dotted style
 Samsung phones, with round corners and a logo, work too. If a code is not read, press SELECT to save what the
 camera sees as `/3ds/wifi-qr/camera.bmp`. A readable code in that photo contains the password.
 
+## Choosing a connection
+
+- **Connect now** switches right away and holds while the app is open. Afterwards the 3DS may choose by itself again.
+- **Only use this one** moves the others to the SD card, so the 3DS has nothing else to choose. **Use all again** puts them
+  back in the same places. Both need a restart.
+- **Test connection** tries a connection and then switches back.
+
 ## Before the first run
 
 - Make a NAND backup in GodMode9. The app writes to the system's config save.
@@ -40,6 +47,7 @@ camera sees as `/3ds/wifi-qr/camera.bmp`. A readable code in that photo contains
 - `networks/*.bin`: one network each, raw 0xC00-byte slots, the same format WifiManager uses.
 - `backups/*.wqb`: all networks in one file.
 - `connection-test.txt`: technical results of connection tests, without names or passwords.
+- `aside.bin`: which places the networks set aside by "Only use this one" belong to.
 - `template.bin`: a blank network in this console's format.
 
 **These files contain passwords in plain text.**

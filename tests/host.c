@@ -29,7 +29,14 @@ bool pl_keyboard(kb_kind k, const char *h, char *b, size_t cap) {
     if (!typed || strlen(typed) >= cap) return false;
     strcpy(b, typed); return true;
 }
-bool pl_test_connection(int s, char *m, size_t cap) { snprintf(m, cap, "Result for %d.", s + 1); return s != bad_slot; }
+static int switches;
+bool pl_connect(int s, char *m, size_t cap) {
+    switches++;
+    live = s == bad_slot ? -1 : s;
+    snprintf(m, cap, "Result for %d.", s + 1);
+    return s != bad_slot;
+}
+void pl_disconnect(void) { live = -1; }
 bool pl_restart(void) { restarts++; return true; }
 void pl_present(void) {}
 
@@ -139,9 +146,54 @@ int main(int argc, char **argv) {
     assert(btns[1].slot == 0 && !strcmp(btns[1].label, "Office") && strstr(btns[1].sub, "Connected"));
     bad_slot = 2; tap("Tools"); tap("Test all"); shot("tested");
     assert(strstr(btns[2].sub, "Works") && strstr(btns[3].sub, "No connection"));
+    assert(live == 0); // testing switches back
+    app_touch(160, btns[2].y + 20); tap("Test connection"); assert(live == 0); shot("test_one"); tap("OK");
+    tap("Connect now"); assert(live == 1); shot("connect"); tap("OK"); shot("net"); tap("Back"); assert(strstr(btns[2].sub, "Connected"));
     bad_slot = live = -1; app_tick();
     // bring it back
     open_sd("Home"); shot("net_sd"); tap("Use on"); tap("Office"); tap("Later"); assert(in_slot("Home") == 0 && on_sd("Office") && net_count == 4);
+
+    // changing the order: drag the last to the top, then with buttons
+    { wifi_slot o[3]; memcpy(o, nand, sizeof o);
+    app_touch(290, btns[3].y + 20); assert(!has("Scan")); app_touch_up(); assert(has("Scan")); // touched, not moved
+    app_touch(290, btns[3].y + 20); app_touch_move(290, btns[1].y); app_touch_move(290, btns[0].y + 20); shot("order_drag");
+    app_touch_up(); shot("order"); tap("Cancel"); assert(!memcmp(o, nand, sizeof o) && has("Scan")); // nothing written before Save
+    app_touch(290, btns[3].y + 20); app_touch_move(160, 5); app_touch_up();
+    for (int m = 0; m < 3; m++) { // a failure changes nothing
+        int keep[3] = {2, 0, 1}; wifi_slot p[3]; memcpy(p, pending, sizeof p);
+        fail_write = m == 0; corrupt = m == 1; fail_commit = m == 2;
+        assert(store_reorder(keep) && !memcmp(o, nand, sizeof o) && !memcmp(p, pending, sizeof p));
+        fail_write = corrupt = fail_commit = 0;
+    }
+    tap("Save"); tap("Later");
+    assert(!memcmp(&nand[0], &o[2], 0xC00) && !memcmp(&nand[1], &o[0], 0xC00) && !memcmp(&nand[2], &o[1], 0xC00)); shot("order_done");
+    while (btn_focus != 1) app_keys(K_DOWN);
+    app_keys(K_X); app_keys(K_DOWN); app_keys(K_DOWN); shot("order_keys"); app_keys(K_B); // B puts it back
+    app_keys(K_UP); app_keys(K_UP); while (btn_focus) app_keys(K_UP);
+    app_keys(K_X); app_keys(K_DOWN); app_keys(K_DOWN); app_keys(K_A); tap("Save"); tap("Later");
+    assert(!memcmp(nand, o, sizeof o)); }
+
+    // only use one, then all again
+    { wifi_slot o[3]; memcpy(o, nand, sizeof o); int total = net_count;
+    for (int m = 0; m < 3; m++) {
+        fail_write = m == 0; corrupt = m == 1; fail_commit = m == 2;
+        assert(store_only(1) && !memcmp(o, nand, sizeof o) && !memcmp(o, pending, sizeof o) && net_count == total && !store_only_active());
+        fail_write = corrupt = fail_commit = 0;
+    }
+    app_touch(160, btns[2].y + 20); tap("Only use"); shot("only_ask"); tap("Only this"); shot("only_done"); tap("Later");
+    assert(!memcmp(&nand[1], &o[1], 0xC00) && !slot_used(&nand[0]) && !slot_used(&nand[2]) && net_count == total);
+    boot(); live = 1; app_tick(); shot("only"); assert(store_only_active()); // survives a restart
+    fail_commit = 1; int l; assert(store_use_all(&l) && store_only_active() && net_count == total); fail_commit = 0;
+    { uint8_t d[4] = {9, 9, 9, 9}; assert(!store_dns_all(false, d, d) && store_only_active()); } // edits keep the link
+    { uint8_t d[4] = {0}; assert(!store_dns_all(true, d, d)); }
+    app_touch(160, btns[1].y + 20); tap("Cancel"); tap("Use all"); tap("Use all"); tap("Later");
+    assert(!store_only_active() && net_count == total);
+    for (int i = 0; i < 3; i++) assert(!strcmp(nand[i].net.ssid, o[i].net.ssid));
+    // a place that was filled meanwhile keeps the new network
+    assert(!store_only(1)); wifi_slot nw = mk("Newcomer", "newcomer1"); assert(!store_add_slot(&nw, 0));
+    assert(!store_use_all(&l) && l == 1 && in_slot("Newcomer") == 0 && net_count == total + 1);
+    assert(!store_delete(store_find("Newcomer", 8))); int h = store_find(o[0].net.ssid, strlen(o[0].net.ssid)); assert(!store_use(h, -1));
+    memcpy(nand, o, sizeof o); boot(); live = -1; app_tick(); assert(net_count == total); }
 
     // failures never lose a network or change the console
     wifi_slot before[3]; memcpy(before, nand, sizeof before);
@@ -165,7 +217,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < net_count; i++) assert(nets[i].data.dns1[0] == 1 && !nets[i].data.auto_dns);
     tap("Tools"); tap("Restore"); shot("backups");
     int b = -1; for (int i = 0; i < backup_count; i++) if (backups[i][0] == 'm') b = i;
-    assert(b >= 0 && b < 4); app_touch(160, btns[b].y + 5); tap("Restore"); tap("Later");
+    assert(b >= 0); for (int i = 0; i < b / 4; i++) tap("More");
+    app_touch(160, btns[b % 4].y + 5); tap("Restore"); tap("Later");
     assert(!memcmp(before, nand, sizeof before) && on_sd("Office"));
 
     // damaged backup is refused
@@ -203,7 +256,9 @@ int main(int argc, char **argv) {
     srand(1);
     fresh(); nand[0] = mk("Home", "secret123"); boot(); typed = "192.168.0.7";
     for (int i = 0; i < 20000; i++) {
-        if (rand() % 3) app_touch(rand() % 320, rand() % 240); else app_keys(1u << rand() % 10);
+        if (rand() % 3) app_touch(rand() % 320, rand() % 240); else app_keys(1u << rand() % 11);
+        if (rand() % 2) app_touch_move(rand() % 320, rand() % 240);
+        if (rand() % 2) app_touch_up();
         if (i % 50 == 0) app_draw();
         for (int s = 0; s < 3; s++) assert(!slot_used(&nand[s]) || nand[s].crc == slot_crc(&nand[s]));
     }
