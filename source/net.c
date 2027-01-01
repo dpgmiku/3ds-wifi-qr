@@ -1,4 +1,5 @@
 #include "net.h"
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 
@@ -195,4 +196,27 @@ void slot_set_basic(wifi_slot *s, bool keyed, const char *ssid, size_t ssid_len,
     }
     slot_forget_session(s);
     s->crc = slot_crc(s);
+}
+
+static char *escape(char *o, const char *t, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (strchr("\\;,:\"", t[i])) *o++ = '\\';
+        *o++ = t[i];
+    }
+    return o;
+}
+
+const char *wifi_qr_make(const wifi_slot *s, char out[WIFI_QR_MAX]) { // longest: 2 * 32 + 2 * 63 + 18
+    const slot_net *n = slot_active(s);
+    char pass[65];
+    slot_pass(s, pass);
+    size_t len = strlen(pass);
+    if (n->enc != ENC_OPEN && n->enc < ENC_WPA) return "WEP networks cannot be shared.";
+    if (n->enc >= ENC_WPA && (len < 8 || len > 63)) return "The 3DS does not know this network's password, so it cannot be shared.";
+    char *o = out;
+    o += sprintf(o, "WIFI:T:%s;S:", n->enc >= ENC_WPA ? "WPA" : "nopass");
+    o = escape(o, n->ssid, n->ssid_len);
+    if (n->enc >= ENC_WPA) { o += sprintf(o, ";P:"); o = escape(o, pass, len); }
+    strcpy(o, ";;");
+    return NULL;
 }

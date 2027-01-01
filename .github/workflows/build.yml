@@ -15,8 +15,8 @@ jobs:
       - run: pip install --break-system-packages qrcode pillow numpy
       - run: python3 tools/make_test_qr.py "WIFI:S:CafeGuest;T:WPA;P:flatwhite42;H:false;;" qr.bin
       - run: >
-          gcc -g -O1 -fsanitize=address,undefined -D_GNU_SOURCE -Isource -Isource/quirc tests/host.c
-          source/app.c source/scan.c source/gfx.c source/font.c source/net.c source/store.c source/quirc/*.c -lm -o host
+          gcc -g -O1 -fsanitize=address,undefined -D_GNU_SOURCE -Isource -Isource/quirc -Isource/qrcodegen tests/host.c
+          source/app.c source/scan.c source/gfx.c source/font.c source/net.c source/store.c source/quirc/*.c source/qrcodegen/*.c -lm -o host
       - run: python3 tools/make_camera_views.py views
       - run: ./host qr.bin views/*
   build:

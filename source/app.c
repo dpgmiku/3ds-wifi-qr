@@ -1,6 +1,7 @@
 #include "app.h"
 #include "gfx.h"
 #include "platform.h"
+#include "qrcodegen.h"
 #include "scan.h"
 #include "store.h"
 #include <stdio.h>
@@ -21,9 +22,9 @@
 #define C_DKGREEN RGB(59, 109, 17)
 
 enum { ST_SLOT, ST_ROW, ST_MAIN, ST_PLAIN, ST_DANGER };
-enum { S_HOME, S_SD, S_SCAN, S_FOUND, S_KNOWN, S_SWAP, S_NET, S_EDIT, S_BASIC, S_IP, S_PROXY, S_TOOLS, S_ORDER,
+enum { S_HOME, S_SD, S_SCAN, S_FOUND, S_KNOWN, S_SWAP, S_NET, S_EDIT, S_BASIC, S_IP, S_PROXY, S_TOOLS, S_ORDER, S_SHARE,
        S_BACKUPS, S_DNS, S_ASK, S_DONE, S_MSG };
-enum { A_GO, A_EMPTY, A_REPAIR, A_KEEP, A_CONNECT, A_ASK_ONLY, A_ONLY, A_USE_ALL, A_ASK_ALL, A_GRAB, A_SAVE_ORDER, A_TEST_ALL, A_SCAN, A_TYPE, A_NET, A_PAGE, A_SAVE_NEW, A_NEW_SD, A_EVICT, A_USE, A_PARK, A_TEST, A_SHOW, A_COPY,
+enum { A_GO, A_EMPTY, A_SHARE, A_REPAIR, A_KEEP, A_CONNECT, A_ASK_ONLY, A_ONLY, A_USE_ALL, A_ASK_ALL, A_GRAB, A_SAVE_ORDER, A_TEST_ALL, A_SCAN, A_TYPE, A_NET, A_PAGE, A_SAVE_NEW, A_NEW_SD, A_EVICT, A_USE, A_PARK, A_TEST, A_SHOW, A_COPY,
        A_EDIT, A_SAVE_EDIT, A_KNOWN_UPDATE, A_KNOWN_NEW, A_F_NAME, A_F_PASS, A_F_SEC, A_F_DHCP, A_F_ADDR, A_F_ADNS,
        A_F_PROXY, A_F_HOST, A_F_PORT, A_F_AUTH, A_F_PUSER, A_F_PPASS, A_F_MTU, A_DNS_SET, A_DNS_TYPE, A_BACKUP,
        A_RESTORE, A_IMPORT, A_ASK_DELETE, A_ASK_RESTORE, A_DELETE, A_RESTART, A_QUIT, A_LEAVE_EDIT };
@@ -40,6 +41,8 @@ static int order[SLOT_COUNT], order_before[SLOT_COUNT], held = -1; // changing t
 static bool dragging, from_home;
 static int active = -1;                       // place in use right now
 static enum { UNTESTED, WORKS, FAILS } tested[SLOT_COUNT];
+#define QR_VERSION 12 // enough for the longest name and password
+static uint8_t qr_code[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION)];
 static wifi_slot ed;
 static struct { char ssid[80], pass[80]; int enc; } eb; // basic fields being edited
 static wifi_creds found;
@@ -192,8 +195,10 @@ static void build(void) {
         if (rdy) {
             bool on = nets[cur].slot == active && !store_dirty[active];
             row(&y, 36, ST_MAIN, A_CONNECT, 0, on ? "Connected" : "Connect now", NULL);
-            row(&y, 34, ST_ROW, A_ASK_ONLY, 0, "Only use this one", NULL);
-            row(&y, 34, ST_ROW, A_TEST, 0, "Test connection", NULL);
+            row(&y, 34, ST_ROW, A_SHARE, 0, "Share as QR code", NULL);
+            add(8, y, 150, 34, ST_ROW, A_ASK_ONLY, 0, "Only use this one", NULL);
+            add(162, y, 150, 34, ST_ROW, A_TEST, 0, "Test connection", NULL);
+            y += 38;
             add(8, y, 150, 34, ST_ROW, A_EDIT, 0, "Edit", NULL);
             add(162, y, 150, 34, ST_ROW, A_SHOW, 0, show_pass ? "Hide password" : "Show password", NULL);
             y += 38;
@@ -201,6 +206,7 @@ static void build(void) {
             add(162, y, 150, 34, ST_ROW, A_PARK, 0, "Move to SD card", NULL);
         } else {
             row(&y, 36, ST_MAIN, A_USE, 0, "Use on this 3DS", NULL);
+            row(&y, 34, ST_ROW, A_SHARE, 0, "Share as QR code", NULL);
             row(&y, 34, ST_ROW, A_EDIT, 0, "Edit", NULL);
             row(&y, 34, ST_ROW, A_SHOW, 0, show_pass ? "Hide password" : "Show password", NULL);
             row(&y, 34, ST_ROW, A_COPY, 0, "Make a copy", NULL);
@@ -300,6 +306,9 @@ static void build(void) {
         if (ask_act == A_REPAIR) add(8, 198, 150, 34, ST_PLAIN, A_KEEP, 0, "Keep as it is", NULL);
         else add(8, 198, 150, 34, ST_PLAIN, A_GO, back_screen, "Cancel", NULL);
         add(162, 198, 150, 34, ask_act == A_DELETE ? ST_DANGER : ST_MAIN, ask_act, 0, ask_yes, NULL);
+        break;
+    case S_SHARE:
+        add(8, 186, 304, 46, ST_MAIN, A_GO, S_NET, "Done", NULL);
         break;
     case S_DONE:
         y = 146;
@@ -499,6 +508,20 @@ static void act(int a, int arg) {
         finish(store_use(cur, -1), t, true);
         break;
     case A_PARK: if (!locked()) finish(store_park(cur), "Moved to the SD card", true); break;
+    case A_SHARE: {
+        static uint8_t tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION)];
+        char text[WIFI_QR_MAX];
+        e = wifi_qr_make(&nets[cur].data, text);
+        if (!e) {
+            memcpy(tmp, text, strlen(text));
+            // Bytes, not encodeText, so that names in any script stay UTF-8
+            if (!qrcodegen_encodeBinary(tmp, strlen(text), qr_code, qrcodegen_Ecc_MEDIUM, 1, QR_VERSION, qrcodegen_Mask_AUTO, true))
+                e = "The name and password are too long for a code.";
+        }
+        if (e) message("Cannot be shared", e, S_NET);
+        else go(S_SHARE);
+        break;
+    }
     case A_CONNECT: {
         int slot = nets[cur].slot;
         if (store_dirty[slot]) { ask_restart_first(S_NET); break; }
@@ -672,6 +695,7 @@ static void go_back(void) {
     case S_EDIT: act(A_LEAVE_EDIT, 0); break;
     case S_BACKUPS: case S_DNS: act(A_GO, S_TOOLS); break;
     case S_NET: act(A_GO, home_of(cur)); break;
+    case S_SHARE: act(A_GO, S_NET); break;
     case S_ASK: act(A_GO, back_screen); break;
     case S_MSG: act(A_GO, next_screen); break;
     case S_FOUND: act(A_SCAN, 0); break;
@@ -817,7 +841,16 @@ static int top_row(int y, const char *k, const char *v) {
     return y + 20;
 }
 
+static void draw_code(void) { // as large as fits, on white for the scanner's sake
+    int n = qrcodegen_getSize(qr_code), px = SCR_H / (n + 6), x0 = (400 - n * px) / 2, y0 = (SCR_H - n * px) / 2;
+    gfx_fill(&top, C_WHITE);
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++)
+            if (qrcodegen_getModule(qr_code, x, y)) gfx_rect(&top, x0 + x * px, y0 + y * px, px, px, 0);
+}
+
 static void draw_top(void) {
+    if (screen == S_SHARE) { draw_code(); return; }
     char n[33], p[65], a[80], b[24], where[48] = "";
     if (screen == S_SCAN || screen == S_FOUND || screen == S_KNOWN) {
         if (cam_ok) { draw_camera(); return; }
@@ -863,7 +896,7 @@ static void draw_top(void) {
                          "The same three connections, in the same order, as in System Settings. The 3DS picks one by itself. "
                          "To choose, tap one. To change the order, drag the handle or press X.");
         gfx_text(&top, &font_small, 24, 212, 250, C_SOFT, "START: exit");
-        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.5.1");
+        gfx_text(&top, &font_small, 306, 212, 92, C_SOFT, "WiFi QR 0.6.0");
     }
     if (*toast) {
         gfx_rect(&top, 0, 176, 400, 30, C_BLUE);
@@ -925,6 +958,11 @@ void app_draw(void) {
     case S_KNOWN: h = n; t = "You already have a network with this name."; break;
     case S_SWAP: h = "Make room"; t = "All three connections are in use. Which one should move to the SD card?"; break;
     case S_ASK: case S_MSG: h = title; t = body; break;
+    case S_SHARE:
+        slot_name(&nets[cur].data, n);
+        h = n;
+        t = "Scan the code on the top screen with a phone or another 3DS. It contains the password, so only show it to people who may use this network.";
+        break;
     case S_DONE: h = title; t = "Restart your 3DS so it uses the change."; break;
     }
     if (h) {
