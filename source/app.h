@@ -17,6 +17,7 @@ void app_touch_move(int x, int y); // still down
 void app_touch_up(void);
 bool app_wants_camera(void);
 void app_camera(const uint16_t *frame); // 400x240 RGB565, the middle of the camera picture
+void app_show_picture(const uint16_t *frame); // only shows it
 void app_camera_error(void);
 void app_tick(void);                    // about every two seconds: follows the live connection
 void app_draw(void);                    // redraws both surfaces

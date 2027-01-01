@@ -2,6 +2,16 @@
 
 Manages Wi-Fi networks on a homebrewed 3DS. Scan the QR code Android shows under "Share", or type a network in.
 
+| Scan the code on your phone | Save it | Your three connections |
+|---|---|---|
+| ![Scanning](docs/screenshots/1-scan.png) | ![Network found](docs/screenshots/2-found.png) | ![Home screen](docs/screenshots/3-home.png) |
+| **Connect, test or edit** | **Drag to change the order** | **Use only one** |
+| ![A connection](docs/screenshots/4-connection.png) | ![Changing the order](docs/screenshots/5-order.png) | ![Only one in use](docs/screenshots/6-only.png) |
+
+The pictures come from the app's own drawing code on a simulated console (`tools/make_screenshots.py`), with made-up networks.
+
+**[Download the latest release](https://github.com/dpgmiku/3ds-wifi-qr/releases/latest)**
+
 **Status:** scanning, saving and connecting work on a real 3DS. The newest features may not have been tried there yet; see the pull requests.
 
 ## Build
